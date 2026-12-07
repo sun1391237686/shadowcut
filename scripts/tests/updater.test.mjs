@@ -135,22 +135,26 @@ test("web deployments never call desktop update or restart APIs", async () => {
 });
 
 const targets = ["darwin-x86_64", "darwin-aarch64", "linux-x86_64", "windows-x86_64-cpu", "windows-x86_64-cuda"];
-function manifest(target) {
+function manifest(target, repository = "powerlive-io/bili-shadowreplay") {
   const name = target.startsWith("darwin") ? "bili-shadowreplay.app.tar.gz"
     : target.startsWith("linux") ? "bili-shadowreplay_2.25.0_amd64.AppImage"
     : `bili-shadowreplay-${target.endsWith("cuda") ? "cuda" : "cpu"}_2.25.0_x64-setup.exe`;
   return createManifest({ artifacts: [`/bundle/${name}`, `/bundle/${name}.sig`],
-    target, version: "2.25.0", repository: "powerlive-io/bili-shadowreplay", readSignature: () => "signed\n" });
+    target, version: "2.25.0", repository, readSignature: () => "signed\n" });
 }
 
-test("desktop updater and release assets use the organization repository", async () => {
+test("desktop updater and release assets use the configured repository", async () => {
   const config = JSON.parse(await readFile(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
-  assert.deepEqual(config.plugins.updater.endpoints, [
-    "https://github.com/powerlive-io/bili-shadowreplay/releases/latest/download/latest.json",
-  ]);
-  const result = mergeManifests(targets.map(manifest));
+  const endpoints = config.plugins.updater.endpoints;
+  assert.equal(endpoints.length, 1, "the updater must expose exactly one endpoint");
+  // Derive the repository from the endpoint so a fork only has to edit the config,
+  // and the manifest URLs are checked for consistency with it.
+  const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\/latest\/download\/latest\.json$/.exec(endpoints[0]);
+  assert.ok(match, `unexpected updater endpoint: ${endpoints[0]}`);
+  const repository = match[1];
+  const result = mergeManifests(targets.map((target) => manifest(target, repository)));
   for (const platform of Object.values(result.platforms)) {
-    assert.ok(platform.url.startsWith("https://github.com/powerlive-io/bili-shadowreplay/releases/download/v2.25.0/"));
+    assert.ok(platform.url.startsWith(`https://github.com/${repository}/releases/download/v2.25.0/`));
   }
 });
 

@@ -184,11 +184,14 @@ fn items_from_result(
             .max(start);
         let start_ms = (start * 1000.0) as u64;
         let end_ms = (end * 1000.0) as u64;
-        if !line.is_empty()
-            && line.chars().count() + piece.chars().count() > SUBTITLE_MAX_CHARS
-        {
+        if !line.is_empty() && line.chars().count() + piece.chars().count() > SUBTITLE_MAX_CHARS {
             let from = line_start_ms.unwrap_or(start_ms);
-            items.push(build_item(items.len() + 1, from, line_end_ms.max(from + 1), &line));
+            items.push(build_item(
+                items.len() + 1,
+                from,
+                line_end_ms.max(from + 1),
+                &line,
+            ));
             line.clear();
             line_start_ms = None;
         }
@@ -200,7 +203,12 @@ fn items_from_result(
     }
     if !line.is_empty() {
         let from = line_start_ms.unwrap_or(0);
-        items.push(build_item(items.len() + 1, from, line_end_ms.max(from + 1), &line));
+        items.push(build_item(
+            items.len() + 1,
+            from,
+            line_end_ms.max(from + 1),
+            &line,
+        ));
     }
     items
 }

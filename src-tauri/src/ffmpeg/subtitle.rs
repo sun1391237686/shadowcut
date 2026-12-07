@@ -487,11 +487,7 @@ pub(crate) async fn generate_video_subtitle_with_resources(
             for (i, path) in chunk_paths.iter().enumerate() {
                 if let Some(reporter) = reporter {
                     reporter
-                        .update(&format!(
-                            "字幕生成中 ({}/{})",
-                            i + 1,
-                            chunk_paths.len()
-                        ))
+                        .update(&format!("字幕生成中 ({}/{})", i + 1, chunk_paths.len()))
                         .await;
                 }
                 if let Ok(result) = generator
