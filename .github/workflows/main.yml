@@ -21,6 +21,7 @@ jobs:
     permissions: {}
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
+      updater-targets: ${{ steps.matrix.outputs.updater-targets }}
     steps:
       - id: matrix
         env:
@@ -43,6 +44,8 @@ jobs:
             || (selection === 'windows-cuda' && entry['updater-target'] === 'windows-x86_64-cuda')
             || (selection === 'windows-cpu' && entry['updater-target'] === 'windows-x86_64-cpu'));
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify(selected)}\n`);
+          // The merged updater manifest must cover exactly the targets built here.
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `updater-targets=${selected.map(entry => entry['updater-target']).join(',')}\n`);
           NODE
 
   publish-tauri:
@@ -254,7 +257,7 @@ jobs:
           if-no-files-found: error
 
   publish-updater:
-    needs: publish-tauri
+    needs: [publish-tauri, prepare-matrix]
     # A partial rebuild must not replace the complete updater manifest.
     if: needs.publish-tauri.outputs.prerelease == 'false' && (inputs.platforms == '' || inputs.platforms == 'all')
     runs-on: ubuntu-latest
@@ -274,6 +277,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPDATER_TARGETS: ${{ needs.prepare-matrix.outputs.updater-targets }}
         run: |
           node scripts/updater-manifest.mjs merge latest.json updater-manifests/*.json
           VERSION=$(node -p "JSON.parse(require('fs').readFileSync('latest.json', 'utf8')).version")
