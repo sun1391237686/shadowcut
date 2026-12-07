@@ -1835,6 +1835,8 @@ impl RecorderManager {
             openai_api_key,
             openai_api_endpoint,
             whisper_language,
+            xasr_model_dir,
+            xasr_hotwords,
             powerlive,
         ) = {
             let config = self.config.read().await;
@@ -1846,6 +1848,8 @@ impl RecorderManager {
                 config.openai_api_key.clone(),
                 config.openai_api_endpoint.clone(),
                 config.whisper_language.clone(),
+                config.xasr_model_dir.clone(),
+                config.powerlive_hotwords.clone(),
                 PowerLiveOptions::for_room(&self.db, &config, platform.as_str(), room_id),
             )
         };
@@ -1888,6 +1892,8 @@ impl RecorderManager {
             &openai_api_key,
             &openai_api_endpoint,
             &whisper_language,
+            &xasr_model_dir,
+            &xasr_hotwords,
             Some(powerlive),
             resources,
         )

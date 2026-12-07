@@ -225,6 +225,8 @@ pub async fn generate_video_subtitle(
     openai_api_key: &str,
     openai_api_endpoint: &str,
     language_hint: &str,
+    xasr_model_dir: &str,
+    xasr_hotwords: &[String],
     powerlive: Option<crate::subtitle_generator::powerlive::PowerLiveOptions<'_>>,
 ) -> Result<GenerateResult, String> {
     generate_video_subtitle_with_resources(
@@ -237,6 +239,8 @@ pub async fn generate_video_subtitle(
         openai_api_key,
         openai_api_endpoint,
         language_hint,
+        xasr_model_dir,
+        xasr_hotwords,
         powerlive,
         Vec::new(),
     )
@@ -276,6 +280,8 @@ pub(crate) async fn generate_video_subtitle_with_resources(
     openai_api_key: &str,
     openai_api_endpoint: &str,
     language_hint: &str,
+    xasr_model_dir: &str,
+    xasr_hotwords: &[String],
     powerlive: Option<crate::subtitle_generator::powerlive::PowerLiveOptions<'_>>,
     resources: Vec<ffmpeg_utils::MediaResourceLease>,
 ) -> Result<GenerateResult, String> {
@@ -446,6 +452,50 @@ pub(crate) async fn generate_video_subtitle_with_resources(
                 if let Ok(result) = result {
                     full_result.subtitle_id = result.subtitle_id.clone();
                     full_result.concat_with_offset_ms(result, *offset_ms);
+                }
+            }
+            full_result.clamp_overlaps();
+            Ok(full_result)
+        }
+        SubtitleGeneratorType::XAsr => {
+            if xasr_model_dir.is_empty() {
+                return Err("X-ASR 模型目录未配置".to_string());
+            }
+            let generator =
+                crate::subtitle_generator::xasr::new(Path::new(xasr_model_dir), xasr_hotwords)?;
+            let input = file.to_path_buf();
+            let chunk_dir = run_native_with_resources(resources.clone(), async move {
+                super::audio::extract_audio_chunks_guarded(&input).await
+            })
+            .await?;
+            let mut chunk_paths = std::fs::read_dir(chunk_dir.path())
+                .map_err(|error| format!("Failed to read chunk directory: {error}"))?
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| format!("Failed to read directory entry: {error}"))?;
+            chunk_paths.sort_by_key(|path| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+
+            let mut full_result = GenerateResult {
+                subtitle_id: String::new(),
+                subtitle_content: vec![],
+                generator_type: SubtitleGeneratorType::XAsr,
+            };
+            for (i, path) in chunk_paths.iter().enumerate() {
+                if let Some(reporter) = reporter {
+                    reporter
+                        .update(&format!("字幕生成中 ({}/{})", i + 1, chunk_paths.len()))
+                        .await;
+                }
+                if let Ok(result) = generator
+                    .generate_subtitle(reporter, path, language_hint)
+                    .await
+                {
+                    full_result.subtitle_id = result.subtitle_id.clone();
+                    full_result.concat(&result, 30 * i as u64);
                 }
             }
             full_result.clamp_overlaps();

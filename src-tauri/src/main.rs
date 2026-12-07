@@ -1265,6 +1265,7 @@ fn setup_invoke_handlers(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         crate::handlers::config::set_output_path,
         crate::handlers::config::update_notify,
         crate::handlers::config::update_whisper_model,
+        crate::handlers::config::update_xasr_model_dir,
         crate::handlers::config::update_subtitle_setting,
         crate::handlers::config::update_clip_name_format,
         crate::handlers::config::update_whisper_prompt,

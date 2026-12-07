@@ -409,6 +409,8 @@ mod tests {
             "",
             "",
             "zh",
+            "",
+            &[],
             None,
         )
         .await;
@@ -426,6 +428,8 @@ mod tests {
             "",
             "",
             "zh",
+            "",
+            &[],
             None,
         )
         .await;
@@ -442,10 +446,30 @@ mod tests {
             "",
             "",
             "zh",
+            "",
+            &[],
             None,
         )
         .await;
         assert!(result.unwrap_err().contains("登录 PowerLive"));
+
+        // X-ASR 类型 - 模型目录未配置
+        let result = generate_video_subtitle(
+            None,
+            test_file,
+            SubtitleGeneratorType::XAsr,
+            Path::new(""),
+            "",
+            "",
+            "",
+            "",
+            "zh",
+            "",
+            &[],
+            None,
+        )
+        .await;
+        assert!(result.unwrap_err().contains("X-ASR 模型目录未配置"));
 
         // 未知类型应在服务边界之前被拒绝
         let error = SubtitleGeneratorType::parse("unknown_type").unwrap_err();

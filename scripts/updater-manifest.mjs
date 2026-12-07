@@ -41,7 +41,7 @@ export function createManifest({ artifacts, target, version, repository, readSig
   };
 }
 
-export function mergeManifests(manifests) {
+export function mergeManifests(manifests, requiredTargets = []) {
   const version = manifests[0]?.version;
   if (!version) throw new Error("No updater manifests provided");
   if (releaseInfo(version, "").prerelease) throw new Error("Prereleases cannot be published to the stable updater index");
@@ -53,8 +53,10 @@ export function mergeManifests(manifests) {
       platforms[target] = entry;
     }
   }
-  // A partial build must never replace the manifest for a complete release.
-  for (const target of ["darwin-x86_64", "darwin-aarch64", "linux-x86_64", "windows-x86_64-cpu", "windows-x86_64-cuda"]) {
+  // A partial build must never replace the manifest for a complete release, so the
+  // expected targets come from the build matrix that produced these manifests
+  // rather than from a hardcoded list (macOS is no longer part of every release).
+  for (const target of requiredTargets) {
     if (!platforms[target]) throw new Error(`Missing updater target: ${target}`);
   }
   return { version, platforms };
@@ -75,7 +77,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       repository: process.env.GITHUB_REPOSITORY,
     });
   } else if (command === "merge") {
-    manifest = mergeManifests(inputs.map((file) => JSON.parse(readFileSync(file, "utf8"))));
+    const required = (process.env.UPDATER_TARGETS || "").split(",").map((item) => item.trim()).filter(Boolean);
+    manifest = mergeManifests(inputs.map((file) => JSON.parse(readFileSync(file, "utf8"))), required);
   } else {
     throw new Error("Usage: updater-manifest.mjs release-info | create|merge OUTPUT [INPUT...]");
   }

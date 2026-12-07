@@ -220,6 +220,9 @@
   let whisperModelDraft = $derived(setting_model?.whisper_model ?? "");
   let whisperModelSaving = $state(false);
   let whisperModelError = $state("");
+  let xasrModelDirDraft = $derived(setting_model?.xasr_model_dir ?? "");
+  let xasrModelSaving = $state(false);
+  let xasrModelError = $state("");
   let llmModels: string[] = $state([]);
   let llmModelsLoading = $state(false);
   let llmSaving = $state(false);
@@ -462,6 +465,25 @@
       whisperModelError = `模型路径未保存：${error}`;
     } finally {
       whisperModelSaving = false;
+    }
+  }
+
+  async function browseXasrModelDir() {
+    const selected = await open({ directory: true, multiple: false });
+    if (selected) await saveXasrModelDir(selected);
+  }
+
+  async function saveXasrModelDir(path: string) {
+    if (!path || xasrModelSaving || path === setting_model.xasr_model_dir) return;
+    xasrModelSaving = true;
+    xasrModelError = "";
+    try {
+      await invoke("update_xasr_model_dir", { xasrModelDir: path });
+      setting_model.xasr_model_dir = path;
+    } catch (error) {
+      xasrModelError = `模型目录未保存：${error}`;
+    } finally {
+      xasrModelSaving = false;
     }
   }
 
@@ -1289,6 +1311,7 @@
                       }}
                     >
                       <option value="whisper">本地 Whisper</option>
+                      <option value="xasr">本地 X-ASR（实验）</option>
                       <option value="whisper_online">在线 Whisper API</option>
                       <option value="powerlive">PowerLive</option>
                     </select>
@@ -1360,6 +1383,53 @@
                       {/if}
                     </div>
                     {#if whisperModelError}<p class="ui-hint mt-1 text-danger-fg" role="alert">{whisperModelError}</p>{/if}
+                  </div>
+                {/if}
+                {#if setting_model.subtitle_generator_type === "xasr"}
+                  <div class="px-4 py-3" data-setting="xasr-model">
+                    <div class="flex flex-wrap items-center justify-between gap-4">
+                      <div>
+                        <h3 class="ui-label">X-ASR 模型目录</h3>
+                        <p class="ui-hint mt-0.5 break-all">
+                          {#if TAURI_ENV}
+                            {setting_model.xasr_model_dir || "未设置"}
+                          {:else}
+                            填写服务端可读取的模型目录路径。
+                          {/if}
+                          <span class="block mt-1">
+                            目录需包含 encoder / decoder / joiner 的 .onnx 与 tokens.txt；启用热词还需要两列格式的 vocab.txt。
+                          </span>
+                        </p>
+                      </div>
+                      {#if TAURI_ENV}
+                        <button class="ui-btn" disabled={xasrModelSaving} onclick={browseXasrModelDir}>变更</button>
+                      {:else}
+                        <form class="flex max-w-full items-center gap-2" onsubmit={(event) => {
+                          event.preventDefault();
+                          void saveXasrModelDir(xasrModelDirDraft.trim());
+                        }}>
+                          <input
+                            class="ui-input min-w-0 flex-1"
+                            aria-label="X-ASR 模型目录"
+                            placeholder="/app/xasr"
+                            bind:value={xasrModelDirDraft}
+                            oninput={() => xasrModelError = ""}
+                            disabled={xasrModelSaving}
+                          />
+                          <button type="submit" class="ui-btn" disabled={xasrModelSaving || !xasrModelDirDraft.trim() || xasrModelDirDraft.trim() === setting_model.xasr_model_dir}>
+                            保存
+                          </button>
+                        </form>
+                      {/if}
+                    </div>
+                    {#if xasrModelError}<p class="ui-hint mt-1 text-danger-fg" role="alert">{xasrModelError}</p>{/if}
+                  </div>
+                  <div class="px-4 py-3" data-setting="xasr-hotwords">
+                    <h3 class="ui-label">X-ASR 热词（全局词库）</h3>
+                    <p class="ui-hint mt-0.5 mb-2">
+                      与 PowerLive 共用同一份全局词库。热词仅在模型目录提供 vocab.txt 时生效，且会改用 beam 搜索，速度约慢 20%。
+                    </p>
+                    <PowerLiveHotwords bind:hotwords={setting_model.powerlive_hotwords} />
                   </div>
                 {/if}
                 <!-- OpenAI API Settings -->

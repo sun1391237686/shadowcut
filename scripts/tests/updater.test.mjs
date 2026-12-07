@@ -135,27 +135,31 @@ test("web deployments never call desktop update or restart APIs", async () => {
 });
 
 const targets = ["darwin-x86_64", "darwin-aarch64", "linux-x86_64", "windows-x86_64-cpu", "windows-x86_64-cuda"];
-function manifest(target) {
+function manifest(target, repository = "powerlive-io/bili-shadowreplay") {
   const name = target.startsWith("darwin") ? "bili-shadowreplay.app.tar.gz"
     : target.startsWith("linux") ? "bili-shadowreplay_2.25.0_amd64.AppImage"
     : `bili-shadowreplay-${target.endsWith("cuda") ? "cuda" : "cpu"}_2.25.0_x64-setup.exe`;
   return createManifest({ artifacts: [`/bundle/${name}`, `/bundle/${name}.sig`],
-    target, version: "2.25.0", repository: "powerlive-io/bili-shadowreplay", readSignature: () => "signed\n" });
+    target, version: "2.25.0", repository, readSignature: () => "signed\n" });
 }
 
-test("desktop updater and release assets use the organization repository", async () => {
+test("desktop updater and release assets use the configured repository", async () => {
   const config = JSON.parse(await readFile(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
-  assert.deepEqual(config.plugins.updater.endpoints, [
-    "https://github.com/powerlive-io/bili-shadowreplay/releases/latest/download/latest.json",
-  ]);
-  const result = mergeManifests(targets.map(manifest));
+  const endpoints = config.plugins.updater.endpoints;
+  assert.equal(endpoints.length, 1, "the updater must expose exactly one endpoint");
+  // Derive the repository from the endpoint so a fork only has to edit the config,
+  // and the manifest URLs are checked for consistency with it.
+  const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\/latest\/download\/latest\.json$/.exec(endpoints[0]);
+  assert.ok(match, `unexpected updater endpoint: ${endpoints[0]}`);
+  const repository = match[1];
+  const result = mergeManifests(targets.map((target) => manifest(target, repository)), targets);
   for (const platform of Object.values(result.platforms)) {
-    assert.ok(platform.url.startsWith("https://github.com/powerlive-io/bili-shadowreplay/releases/download/v2.25.0/"));
+    assert.ok(platform.url.startsWith(`https://github.com/${repository}/releases/download/v2.25.0/`));
   }
 });
 
 test("release manifests preserve macOS architecture suffixes and isolate CPU/CUDA installers", () => {
-  const result = mergeManifests(targets.map(manifest));
+  const result = mergeManifests(targets.map(manifest), targets);
   assert.match(result.platforms["darwin-x86_64"].url, /bili-shadowreplay_x64.app.tar.gz$/);
   assert.match(result.platforms["darwin-aarch64"].url, /bili-shadowreplay_aarch64.app.tar.gz$/);
   assert.match(result.platforms["windows-x86_64-cpu"].url, /-cpu_/);
@@ -165,11 +169,27 @@ test("release manifests preserve macOS architecture suffixes and isolate CPU/CUD
 
 test("incomplete, duplicate, mismatched or unsigned release manifests fail closed", () => {
   const all = targets.map(manifest);
-  assert.throws(() => mergeManifests(all.slice(1)), /Missing updater target/);
-  assert.throws(() => mergeManifests([...all, all[0]]), /Duplicate/);
-  assert.throws(() => mergeManifests([all[0], { ...all[1], version: "2.26.0" }]), /versions do not match/);
+  assert.throws(() => mergeManifests(all.slice(1), targets), /Missing updater target/);
+  assert.throws(() => mergeManifests([...all, all[0]], targets), /Duplicate/);
+  assert.throws(() => mergeManifests([all[0], { ...all[1], version: "2.26.0" }], targets), /versions do not match/);
   assert.throws(() => createManifest({ artifacts: [], target: "darwin-aarch64" }), /No signed updater/);
-  assert.throws(() => mergeManifests(all.map((entry) => ({ ...entry, version: "2.25.0-rc.1" }))), /Prereleases cannot/);
+  assert.throws(() => mergeManifests(all.map((entry) => ({ ...entry, version: "2.25.0-rc.1" })), targets), /Prereleases cannot/);
+});
+
+test("required targets follow the build matrix instead of a hardcoded platform list", () => {
+  // A Windows-only release must not be rejected for lacking macOS builds, which
+  // are no longer produced by this workflow.
+  const windows = ["windows-x86_64-cpu", "windows-x86_64-cuda"];
+  const result = mergeManifests(windows.map(manifest), windows);
+  assert.deepEqual(Object.keys(result.platforms).sort(), windows);
+  assert.throws(() => mergeManifests([manifest("windows-x86_64-cpu")], windows), /Missing updater target/);
+});
+
+test("the workflow feeds the build matrix targets into the merge step", async () => {
+  const workflow = await readFile(new URL("../../.github/workflows/main.yml", import.meta.url), "utf8");
+  assert.match(workflow, /updater-targets=\$\{selected\.map/);
+  assert.match(workflow, /UPDATER_TARGETS: \$\{\{ needs\.prepare-matrix\.outputs\.updater-targets \}\}/);
+  assert.match(workflow, /needs: \[publish-tauri, prepare-matrix\]/);
 });
 
 test("release metadata isolates prereleases and rejects tag/package version mismatches", () => {

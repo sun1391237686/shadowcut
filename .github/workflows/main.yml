@@ -8,9 +8,10 @@ on:
         default: all
         options:
           - all
-          - macos
-          - macos-intel
-          - macos-apple-silicon
+          - linux
+          - windows
+          - windows-cuda
+          - windows-cpu
   push:
     tags:
       - "v*"
@@ -20,6 +21,7 @@ jobs:
     permissions: {}
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
+      updater-targets: ${{ steps.matrix.outputs.updater-targets }}
     steps:
       - id: matrix
         env:
@@ -28,20 +30,22 @@ jobs:
           node <<'NODE'
           const fs = require('node:fs');
           // CUDA 13.1 supports VS 2019-2022; windows-latest uses VS 2026.
+          // macOS is intentionally not built here.
           const matrix = [
-            { platform: 'macos-15-intel', args: '--target x86_64-apple-darwin', target: 'x86_64-apple-darwin', 'updater-target': 'darwin-x86_64' },
-            { platform: 'macos-15', args: '--target aarch64-apple-darwin', target: 'aarch64-apple-darwin', 'updater-target': 'darwin-aarch64' },
             { platform: 'ubuntu-24.04', args: '', target: '', 'updater-target': 'linux-x86_64' },
             { platform: 'windows-2022', args: '--features cuda', features: 'cuda', target: '', 'updater-target': 'windows-x86_64-cuda' },
             { platform: 'windows-latest', args: '', features: 'cpu', target: '', 'updater-target': 'windows-x86_64-cpu' },
           ];
           const selection = process.env.BUILD_PLATFORMS;
-          if (!['all', 'macos', 'macos-intel', 'macos-apple-silicon'].includes(selection)) throw new Error(`Unknown platform selection: ${selection}`);
+          if (!['all', 'linux', 'windows', 'windows-cuda', 'windows-cpu'].includes(selection)) throw new Error(`Unknown platform selection: ${selection}`);
           const selected = matrix.filter(entry => selection === 'all'
-            || (selection === 'macos' && entry.platform.startsWith('macos-'))
-            || (selection === 'macos-intel' && entry['updater-target'] === 'darwin-x86_64')
-            || (selection === 'macos-apple-silicon' && entry['updater-target'] === 'darwin-aarch64'));
+            || (selection === 'linux' && entry['updater-target'] === 'linux-x86_64')
+            || (selection === 'windows' && entry['updater-target'].startsWith('windows-'))
+            || (selection === 'windows-cuda' && entry['updater-target'] === 'windows-x86_64-cuda')
+            || (selection === 'windows-cpu' && entry['updater-target'] === 'windows-x86_64-cpu'));
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify(selected)}\n`);
+          // The merged updater manifest must cover exactly the targets built here.
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `updater-targets=${selected.map(entry => entry['updater-target']).join(',')}\n`);
           NODE
 
   publish-tauri:
@@ -61,28 +65,6 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Check macOS release credentials
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-            if [[ -z "${!name}" ]]; then
-              echo "::error::Missing macOS release secret: $name"
-              exit 1
-            fi
-          done
-          if [[ "$APPLE_SIGNING_IDENTITY" != "Developer ID Application: "*" ($APPLE_TEAM_ID)" ]]; then
-            echo "::error::APPLE_SIGNING_IDENTITY must be the full Developer ID Application identity for APPLE_TEAM_ID."
-            exit 1
-          fi
-
       - name: Setup FFmpeg 9.0.2 and dependencies (Linux only)
         if: runner.os == 'Linux'
         uses: ./.github/actions/setup-ffmpeg
@@ -92,10 +74,6 @@ jobs:
             clang libclang-dev ninja-build python3 pkg-config
             libicu-dev libharfbuzz-dev libfreetype-dev libfontconfig1-dev
             libpng-dev zlib1g-dev libexpat1-dev libjpeg-dev libarchive-tools xvfb
-
-      - name: Install FFmpeg development libraries (macOS only)
-        if: runner.os == 'macOS'
-        uses: ./.github/actions/setup-macos-ffmpeg
 
       - name: Configure source Skia with system libraries (Linux only)
         if: runner.os == 'Linux'
@@ -120,8 +98,6 @@ jobs:
       - name: Install Rust 1.99.0
         uses: dtolnay/rust-toolchain@1.99.0
         with:
-          # Those targets are only used on macos runners so it's in an `if` to slightly speed up windows and linux builds.
-          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
           # llvm-objcopy patches the Windows Skia archive below.
           components: ${{ runner.os == 'Windows' && 'llvm-tools' || '' }}
 
@@ -157,13 +133,6 @@ jobs:
             if [ -n "$RUST_TARGET" ]; then target_args+=(--target "$RUST_TARGET"); fi
             cargo clean -p sherpa-onnx-sys --release --manifest-path src-tauri/Cargo.toml "${target_args[@]}"
           fi
-
-      - name: Reset pruned macOS runtime staging after cache restore
-        if: runner.os == 'macOS'
-        run: |
-          # rust-cache strips non-Cargo files such as runtime.json but retains
-          # their directories. Recreate and verify the pinned runtime normally.
-          rm -rf src-tauri/target/macos-runtime
 
       - name: Install CUDA toolkit (Windows CUDA only)
         if: matrix.features == 'cuda'
@@ -246,24 +215,12 @@ jobs:
           echo "current_tag=$CURRENT_TAG" >> $GITHUB_OUTPUT
         shell: bash
 
-      - name: Check macOS native runtime bundling
-        if: runner.os == 'macOS'
-        run: node --test scripts/ffmpeg-bundle.test.mjs
-
       # The beforeBundleCommand signs embedded dylibs before Tauri signs the app.
-      - name: Import Developer ID certificate into a temporary keychain
-        if: runner.os == 'macOS'
-        uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7.2.0
-        with:
-          p12-file-base64: ${{ secrets.APPLE_CERTIFICATE }}
-          p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-
       - uses: tauri-apps/tauri-action@1ddc7b49b13c3038297360482fcb3e058764d7c9 # v0.6.2
         id: tauri
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUST_TARGET: ${{ matrix.target }}
-          CMAKE_OSX_DEPLOYMENT_TARGET: "13.3"
           CMAKE_CUDA_ARCHITECTURES: "75"
           WHISPER_BACKEND: ${{ matrix.features }}
           # Sentry DSN baked into the binary at build time (option_env! in main.rs).
@@ -271,14 +228,10 @@ jobs:
           SENTRY_ENDPOINT: ${{ secrets.SENTRY_ENDPOINT }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
-          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
-          APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
         with:
           tagName: ${{ steps.release_info.outputs.tag }}
           releaseName: "BiliBili ShadowReplay v__VERSION__"
-          releaseBody: "> [!NOTE]\n> 如果你是第一次下载安装，请参考 [安装准备](https://bsr.powerlive.io/getting-started/installation/desktop.html) 选择合适的版本。\n> macOS 桌面版最低支持 macOS 15.8.1，Intel 和 Apple Silicon 版本均适用。\n> Linux 桌面版最低支持 Ubuntu 24.04；Ubuntu 22.04 不再受支持，AppImage 同样需要兼容的系统运行库。\n> Changelog: https://github.com/${{ github.repository }}/compare/${{ steps.get_previous_tag.outputs.previous_tag }}...${{ steps.get_previous_tag.outputs.current_tag }}"
+          releaseBody: "> [!NOTE]\n> 如果你是第一次下载安装，请参考 [安装准备](https://bsr.powerlive.io/getting-started/installation/desktop.html) 选择合适的版本。\n> Linux 桌面版最低支持 Ubuntu 24.04；Ubuntu 22.04 不再受支持，AppImage 同样需要兼容的系统运行库。\n> Changelog: https://github.com/${{ github.repository }}/compare/${{ steps.get_previous_tag.outputs.previous_tag }}...${{ steps.get_previous_tag.outputs.current_tag }}"
           releaseDraft: true
           prerelease: ${{ steps.release_info.outputs.prerelease }}
           # Merge once after all builds to avoid CPU/CUDA collisions and upload races.
@@ -288,17 +241,6 @@ jobs:
       - name: Verify Linux packaged runtime without the build SDK
         if: runner.os == 'Linux'
         run: bash scripts/verify-linux-packages.sh
-
-      - name: Verify macOS application signature and notarization
-        if: runner.os == 'macOS'
-        env:
-          RUST_TARGET: ${{ matrix.target }}
-        run: |
-          app="src-tauri/target/$RUST_TARGET/release/bundle/macos/bili-shadowreplay.app"
-          node scripts/bundle-macos-ffmpeg.mjs --verify "$app"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          xcrun stapler validate "$app"
-          spctl --assess --type execute --verbose=4 "$app"
 
       - name: Create platform updater manifest
         env:
@@ -315,7 +257,7 @@ jobs:
           if-no-files-found: error
 
   publish-updater:
-    needs: publish-tauri
+    needs: [publish-tauri, prepare-matrix]
     # A partial rebuild must not replace the complete updater manifest.
     if: needs.publish-tauri.outputs.prerelease == 'false' && (inputs.platforms == '' || inputs.platforms == 'all')
     runs-on: ubuntu-latest
@@ -335,6 +277,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPDATER_TARGETS: ${{ needs.prepare-matrix.outputs.updater-targets }}
         run: |
           node scripts/updater-manifest.mjs merge latest.json updater-manifests/*.json
           VERSION=$(node -p "JSON.parse(require('fs').readFileSync('latest.json', 'utf8')).version")

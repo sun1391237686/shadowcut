@@ -962,6 +962,14 @@ pub async fn update_whisper_model(state: state_type!(), whisper_model: String) -
 }
 
 #[cfg_attr(feature = "gui", tauri::command)]
+pub async fn update_xasr_model_dir(state: state_type!(), xasr_model_dir: String) -> Result<(), ()> {
+    let mut config = state.config.write().await;
+    config.xasr_model_dir = xasr_model_dir;
+    config.save();
+    Ok(())
+}
+
+#[cfg_attr(feature = "gui", tauri::command)]
 pub async fn update_subtitle_setting(state: state_type!(), auto_subtitle: bool) -> Result<(), ()> {
     let mut config = state.config.write().await;
     config.auto_subtitle = auto_subtitle;

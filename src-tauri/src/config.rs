@@ -28,6 +28,9 @@ pub struct Config {
     pub whisper_model: String,
     #[serde(default = "default_whisper_prompt")]
     pub whisper_prompt: String,
+    /// Directory holding the experimental local X-ASR model package.
+    #[serde(default = "default_xasr_model_dir")]
+    pub xasr_model_dir: String,
     /// Words PowerLive should favor when recognizing, shared by every room.
     #[serde(default)]
     pub powerlive_hotwords: Vec<String>,
@@ -225,6 +228,8 @@ impl<'de> Deserialize<'de> for Config {
             whisper_model: String,
             #[serde(default = "default_whisper_prompt")]
             whisper_prompt: String,
+            #[serde(default = "default_xasr_model_dir")]
+            xasr_model_dir: String,
             #[serde(default)]
             powerlive_hotwords: Vec<String>,
             #[serde(default)]
@@ -375,6 +380,10 @@ fn default_whisper_model() -> String {
     "whisper_model.bin".to_string()
 }
 
+fn default_xasr_model_dir() -> String {
+    String::new()
+}
+
 fn default_powerlive_sentence_max_length() -> u32 {
     crate::subtitle_generator::powerlive::DEFAULT_SENTENCE_MAX_LENGTH
 }
@@ -519,6 +528,7 @@ impl Config {
             subtitle_generator_type: default_subtitle_generator_type(),
             whisper_model: default_whisper_model(),
             whisper_prompt: default_whisper_prompt(),
+            xasr_model_dir: default_xasr_model_dir(),
             powerlive_hotwords: Vec::new(),
             powerlive_room_hotwords: HashMap::new(),
             powerlive_sentence_max_length: default_powerlive_sentence_max_length(),
