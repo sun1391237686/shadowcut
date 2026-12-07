@@ -247,12 +247,17 @@ impl SubtitleGenerator for XAsr {
             reporter.update("读取音频中").await;
         }
         let path = path_string(audio_path);
-        let wave = sherpa_onnx::Wave::read(&path)
-            .ok_or_else(|| format!("Failed to read audio: {}", audio_path.display()))?;
+        // `sherpa_onnx::Wave` holds a raw pointer and is not `Send`, so read the
+        // samples into owned buffers before the next await point.
+        let (samples, sample_rate) = {
+            let wave = sherpa_onnx::Wave::read(&path)
+                .ok_or_else(|| format!("Failed to read audio: {}", audio_path.display()))?;
+            (wave.samples().to_vec(), wave.sample_rate())
+        };
         if let Some(reporter) = reporter {
             reporter.update("生成字幕中").await;
         }
-        let subtitle_content = self.transcribe_samples(wave.samples(), wave.sample_rate())?;
+        let subtitle_content = self.transcribe_samples(&samples, sample_rate)?;
         Ok(GenerateResult {
             generator_type: SubtitleGeneratorType::XAsr,
             subtitle_id: String::new(),

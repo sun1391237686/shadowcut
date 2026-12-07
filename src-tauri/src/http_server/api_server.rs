@@ -430,6 +430,8 @@ async fn handler_update_whisper_model(
     Ok(Json(ApiResponse::success(())))
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct UpdateXasrModelDirRequest {
     xasr_model_dir: String,
 }
