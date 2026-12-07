@@ -241,6 +241,8 @@ async fn run_summary(
             &config.openai_api_key,
             &config.openai_api_endpoint,
             &config.whisper_language,
+            &config.xasr_model_dir,
+            &config.powerlive_hotwords,
             Some(PowerLiveOptions::for_room(
                 &state.db, &config, &platform, &room_id,
             )),

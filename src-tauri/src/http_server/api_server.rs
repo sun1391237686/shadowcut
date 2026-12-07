@@ -30,6 +30,7 @@ use crate::{
             update_powerlive_sentence_max_length, update_status_check_interval,
             update_subtitle_generator_type, update_subtitle_setting, update_webhook_url,
             update_whisper_language, update_whisper_model, update_whisper_prompt,
+            update_xasr_model_dir,
         },
         // The AI cover suggestion must be reachable over HTTP too: the
         // web/Docker client invokes commands as `POST /api/<command>` instead
@@ -426,6 +427,20 @@ async fn handler_update_whisper_model(
     update_whisper_model(state.0, whisper_model.whisper_model)
         .await
         .map_err(|_| ApiError::from("Failed to update whisper model"))?;
+    Ok(Json(ApiResponse::success(())))
+}
+
+struct UpdateXasrModelDirRequest {
+    xasr_model_dir: String,
+}
+
+async fn handler_update_xasr_model_dir(
+    state: axum::extract::State<State>,
+    Json(xasr_model_dir): Json<UpdateXasrModelDirRequest>,
+) -> Result<Json<ApiResponse<()>>, ApiError> {
+    update_xasr_model_dir(state.0, xasr_model_dir.xasr_model_dir)
+        .await
+        .map_err(|_| ApiError::from("Failed to update xasr model dir"))?;
     Ok(Json(ApiResponse::success(())))
 }
 
@@ -2951,6 +2966,10 @@ pub async fn start_api_server(state: State) {
             .route(
                 "/api/update_whisper_model",
                 post(handler_update_whisper_model),
+            )
+            .route(
+                "/api/update_xasr_model_dir",
+                post(handler_update_xasr_model_dir),
             )
             .route(
                 "/api/update_subtitle_setting",

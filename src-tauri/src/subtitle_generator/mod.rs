@@ -7,6 +7,7 @@ use crate::progress::progress_reporter::ProgressReporterTrait;
 pub mod powerlive;
 pub mod whisper_cpp;
 pub mod whisper_online;
+pub mod xasr;
 
 // subtitle_generator types
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +18,8 @@ pub enum SubtitleGeneratorType {
     WhisperOnline,
     #[serde(rename = "powerlive")]
     PowerLive,
+    #[serde(rename = "xasr")]
+    XAsr,
 }
 
 #[derive(Debug, Clone)]
@@ -135,6 +138,7 @@ impl SubtitleGeneratorType {
             Self::Whisper => "whisper",
             Self::WhisperOnline => "whisper_online",
             Self::PowerLive => "powerlive",
+            Self::XAsr => "xasr",
         }
     }
 
@@ -144,6 +148,7 @@ impl SubtitleGeneratorType {
             "whisper" => Some(Self::Whisper),
             "whisper_online" => Some(Self::WhisperOnline),
             "powerlive" => Some(Self::PowerLive),
+            "xasr" => Some(Self::XAsr),
             _ => None,
         }
     }
@@ -181,6 +186,7 @@ mod tests {
             "whisper_online"
         );
         assert_eq!(SubtitleGeneratorType::PowerLive.as_str(), "powerlive");
+        assert_eq!(SubtitleGeneratorType::XAsr.as_str(), "xasr");
     }
 
     #[test]
@@ -196,6 +202,10 @@ mod tests {
         assert_eq!(
             SubtitleGeneratorType::from_str("powerlive"),
             Some(SubtitleGeneratorType::PowerLive)
+        );
+        assert_eq!(
+            SubtitleGeneratorType::from_str("xasr"),
+            Some(SubtitleGeneratorType::XAsr)
         );
         assert_eq!(SubtitleGeneratorType::from_str("unknown"), None);
         assert_eq!(SubtitleGeneratorType::from_str(""), None);
@@ -219,6 +229,7 @@ mod tests {
             SubtitleGeneratorType::Whisper,
             SubtitleGeneratorType::WhisperOnline,
             SubtitleGeneratorType::PowerLive,
+            SubtitleGeneratorType::XAsr,
         ] {
             assert_eq!(SubtitleGeneratorType::from_str(t.as_str()), Some(t));
         }

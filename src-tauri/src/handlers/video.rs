@@ -1188,6 +1188,8 @@ async fn generate_video_subtitle_inner(
         openai_api_key,
         openai_api_endpoint,
         language_hint,
+        xasr_model_dir,
+        xasr_hotwords,
         output,
         powerlive,
     ) = {
@@ -1199,6 +1201,8 @@ async fn generate_video_subtitle_inner(
             config.openai_api_key.clone(),
             config.openai_api_endpoint.clone(),
             config.whisper_language.clone(),
+            config.xasr_model_dir.clone(),
+            config.powerlive_hotwords.clone(),
             config.output.clone(),
             PowerLiveOptions::for_room(&state.db, &config, &video.platform, &video.room_id)
                 .with_overrides(overrides),
@@ -1232,6 +1236,8 @@ async fn generate_video_subtitle_inner(
         &openai_api_key,
         &openai_api_endpoint,
         &language_hint,
+        &xasr_model_dir,
+        &xasr_hotwords,
         Some(powerlive),
     )
     .await
