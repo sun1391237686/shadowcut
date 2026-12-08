@@ -2830,7 +2830,10 @@ mod live_end_tests {
         manager
             .handle_live_end(PlatformType::BiliBili, "10220184", &ended)
             .await;
-        assert!(db.get_tasks().await.unwrap().is_empty());
+        // Subtitles are scheduled before render settings validation on purpose,
+        // so only the whole-clip render must be absent here.
+        let tasks = db.get_tasks().await.unwrap();
+        assert!(tasks.iter().all(|t| t.task_type != "generate_whole_clip"));
         let selected = RenderSettings {
             codec: VideoCodec::H264,
             priority: EncodingPriority::Quality,
@@ -2845,7 +2848,14 @@ mod live_end_tests {
         manager
             .handle_live_end(PlatformType::BiliBili, "10220184", &ended)
             .await;
-        let queued = db.get_tasks().await.unwrap().pop().unwrap();
+        // Auto-subtitle tasks now coexist with the render task; pick the render one.
+        let queued = db
+            .get_tasks()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|t| t.task_type == "generate_whole_clip")
+            .unwrap();
         let metadata: serde_json::Value = serde_json::from_str(&queued.metadata).unwrap();
         assert_eq!(metadata["encode_danmu"], true);
         assert_eq!(
