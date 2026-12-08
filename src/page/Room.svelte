@@ -33,7 +33,7 @@
   import RoomArchiveModal from "../lib/components/RoomArchiveModal.svelte";
   import StorageBackendSelect from "../lib/components/StorageBackendSelect.svelte";
   import { storageBackend, storageBackendSupported } from "../lib/recording-storage";
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { registerCommands } from "../lib/stores/commands";
 
   interface Props {
@@ -102,18 +102,26 @@
     return avatar_url;
   }
 
+  // Cache covers per room instead of per URL: platforms append changing tokens
+  // to image URLs, which used to create a fresh never-revoked blob every 30 s.
   let image_cache: Map<string, string> = new Map();
-  async function get_image_url(url: string) {
-    if (image_cache.has(url)) {
-      return image_cache.get(url);
-    }
+  async function get_image_url(roomId: string, url: string) {
+    const cached = image_cache.get(roomId);
+    if (cached) return cached;
     console.log("get image url:", url);
     const response = await get(url);
     const blob = await response.blob();
     const cover_url = URL.createObjectURL(blob);
-    image_cache.set(url, cover_url);
+    image_cache.set(roomId, cover_url);
     return cover_url;
   }
+
+  onDestroy(() => {
+    for (const url of avatar_cache.values()) URL.revokeObjectURL(url);
+    avatar_cache.clear();
+    for (const url of image_cache.values()) URL.revokeObjectURL(url);
+    image_cache.clear();
+  });
 
   const stateRefresh = createStateRefresh(update_summary);
 
@@ -147,6 +155,7 @@
 
       if (room.room_info.room_cover != "") {
         room.room_info.room_cover = await get_image_url(
+          String(room.room_info.room_id),
           room.room_info.room_cover,
         );
       } else if (room.user_info.user_avatar != "") {

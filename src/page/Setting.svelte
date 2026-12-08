@@ -416,6 +416,29 @@
     });
   }
 
+  let cacheClearing = $state(false);
+  let cacheMessage = $state("");
+
+  async function clear_webview_cache() {
+    if (!TAURI_ENV || cacheClearing) return;
+    cacheClearing = true;
+    cacheMessage = "";
+    try {
+      const result = await invoke<{
+        removed_files: number;
+        removed_bytes: number;
+        failed: number;
+      }>("clear_webview_blob_cache");
+      const mb = (result.removed_bytes / 1024 / 1024).toFixed(1);
+      cacheMessage = `已清理 ${result.removed_files} 个文件（${mb} MB）` +
+        (result.failed ? `，${result.failed} 个被占用未删除` : "");
+    } catch (error) {
+      cacheMessage = `清理失败：${error}`;
+    } finally {
+      cacheClearing = false;
+    }
+  }
+
   async function update_status_check_interval() {
     const config = setting_model;
     if (!config || intervalSaving) return;
@@ -1277,6 +1300,31 @@
                     />
                     <span></span>
                   </label>
+                </div>
+              </div>
+              <!-- WebView blob cache -->
+              <div class="px-4 py-3" data-setting="webview-cache">
+                <div class="flex items-center justify-between gap-6">
+                  <div>
+                    <h3 class="ui-label">
+                      界面缓存
+                    </h3>
+                    <p class="ui-hint mt-0.5">
+                      清理头像、封面等界面资源产生的浏览器缓存，不影响录播、字幕与设置。
+                    </p>
+                    {#if cacheMessage}
+                      <p class="ui-hint mt-1" role="status">{cacheMessage}</p>
+                    {/if}
+                  </div>
+                  {#if TAURI_ENV}
+                    <button
+                      class="ui-btn ui-btn-sm"
+                      onclick={clear_webview_cache}
+                      disabled={cacheClearing}
+                    >
+                      {cacheClearing ? "清理中…" : "清理缓存"}
+                    </button>
+                  {/if}
                 </div>
               </div>
               <!-- Subtitle Generator Type -->

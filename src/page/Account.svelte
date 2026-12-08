@@ -6,7 +6,7 @@
   import QRCode from "qrcode";
   import type { AccountItem, AccountInfo } from "../lib/db";
   import { Ellipsis, Plus } from "lucide-svelte";
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { registerCommands } from "../lib/stores/commands";
   import PlatformIconTabs from "../lib/components/PlatformIconTabs.svelte";
   import PageTitlebar from "../lib/components/PageTitlebar.svelte";
@@ -39,6 +39,11 @@
   }
 
   update_accounts();
+
+  onDestroy(() => {
+    for (const url of avatar_cache.values()) URL.revokeObjectURL(url);
+    avatar_cache.clear();
+  });
 
   let addModal = $state(false);
   let activeTab = $state("qr"); // 'qr' or 'manual'

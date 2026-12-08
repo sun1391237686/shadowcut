@@ -19,6 +19,8 @@ pub mod upload;
 pub mod utils;
 pub mod video;
 pub mod video_editing;
+#[cfg(feature = "gui")]
+pub mod webview_cache;
 
 use crate::database::account::AccountRow;
 

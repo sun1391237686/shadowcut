@@ -36,7 +36,7 @@ function updateCargoLock(version) {
   let cargoLock = fs.readFileSync(cargoLockPath, "utf8");
   // Update the version that belongs to the bili-shadowreplay package entry.
   cargoLock = cargoLock.replace(
-    /(name = "bili-shadowreplay"\nversion = ")[^"]*(")/,
+    /(name = "bili-shadowreplay"\r?\nversion = ")[^"]*(")/,
     `$1${version}$2`
   );
   fs.writeFileSync(cargoLockPath, cargoLock);

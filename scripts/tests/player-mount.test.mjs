@@ -45,6 +45,8 @@ function fixture(attach = async () => {}) {
   }
   const state = {
     destroyed: false, shaka_player: undefined, shaka_ui: undefined, video,
+    masterBlobUrl: null,
+    URL: { revokeObjectURL: url => calls.push(["revoke", url]) },
     intervals: [1, 2],
     shaka: { Player, ui: { Overlay }, polyfill: { installAll: () => calls.push("polyfill") } },
     init: async () => calls.push("init"),
@@ -113,4 +115,12 @@ test("attach errors are reported but expected cancellation during unmount is sil
   reject(new Error("player destroyed"));
   await settle();
   assert.equal(cancelled.calls.some(call => Array.isArray(call) && call[0] === "alert"), false);
+});
+
+test("unmount revokes the generated master playlist blob URL", () => {
+  const { state, calls } = fixture();
+  state.masterBlobUrl = "blob:master";
+  state.dispose();
+  assert.deepEqual(calls.filter(call => Array.isArray(call) && call[0] === "revoke"), [["revoke", "blob:master"]]);
+  assert.equal(state.masterBlobUrl, null);
 });
