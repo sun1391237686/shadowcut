@@ -1,15 +1,13 @@
 use std::str::FromStr;
 
-use m3u8_rs::MediaPlaylistType;
 use serde::{Deserialize, Serialize};
 
 use crate::database::summary::{RecordSummaryRow, RecordSummaryStatusRow};
 use crate::database::task::TaskRow;
 use crate::handlers::utils::parse_json_response;
-use crate::progress::progress_reporter::{ProgressReporter, ProgressReporterTrait};
+use crate::progress::progress_reporter::ProgressReporter;
 use crate::state::State;
 use crate::state_type;
-use crate::subtitle_generator::{item_to_srt, powerlive::PowerLiveOptions, SubtitleGeneratorType};
 use crate::task::{Task, TaskPriority};
 
 #[cfg(feature = "gui")]
@@ -40,36 +38,6 @@ struct SummaryOutput {
     pub main_topics: Vec<String>,
     #[serde(default)]
     pub highlights: Vec<SummaryHighlight>,
-}
-
-fn time_to_seconds(time: &srtparse::Time) -> f64 {
-    ((time.hours * 3600 + time.minutes * 60 + time.seconds) as f64)
-        + time.milliseconds as f64 / 1000.0
-}
-
-fn format_timestamp(seconds: f64) -> String {
-    let total = seconds.max(0.0).round() as u64;
-    format!(
-        "{:02}:{:02}:{:02}",
-        total / 3600,
-        (total % 3600) / 60,
-        total % 60
-    )
-}
-
-fn subtitle_for_llm(items: &[srtparse::Item]) -> String {
-    items
-        .iter()
-        .map(|item| {
-            format!(
-                "[{} - {}] {}",
-                format_timestamp(time_to_seconds(&item.start_time)),
-                format_timestamp(time_to_seconds(&item.end_time)),
-                item.text.replace('\n', " ").trim()
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 async fn request_summary_json(
@@ -141,33 +109,6 @@ fn summary_markdown(output: &SummaryOutput) -> String {
     markdown
 }
 
-async fn create_vod_playlist(
-    workspace: &recording_storage::LocalAssets,
-) -> Result<std::path::PathBuf, String> {
-    let bytes = workspace
-        .read("playlist.m3u8")
-        .await
-        .map_err(|e| format!("读取录播播放列表失败: {e}"))?;
-    let (_, mut media_playlist) =
-        m3u8_rs::parse_media_playlist(&bytes).map_err(|_| "无法解析录播播放列表".to_string())?;
-    if media_playlist.segments.is_empty() {
-        return Err("录播播放列表中没有可用分片".to_string());
-    }
-    media_playlist.end_list = true;
-    media_playlist.playlist_type = Some(MediaPlaylistType::Vod);
-
-    let output_key = format!("summary-{}.m3u8", uuid::Uuid::new_v4());
-    let mut output = Vec::new();
-    media_playlist
-        .write_to(&mut output)
-        .map_err(|e| format!("生成临时 VOD 播放列表失败: {e}"))?;
-    workspace
-        .write(&output_key, &output)
-        .await
-        .map_err(|e| format!("写入临时 VOD 播放列表失败: {e}"))?;
-    workspace.path(&output_key).map_err(|e| e.to_string())
-}
-
 async fn run_summary(
     state: State,
     reporter: ProgressReporter,
@@ -192,6 +133,9 @@ async fn run_summary(
         })
     };
 
+    // Subtitle extraction is deliberately LLM-independent. Reuse the cache
+    // written by the automatic live-end job (or an earlier run) when present;
+    // otherwise generate it now through the shared RecorderManager path.
     let (subtitle_text, _subtitle_srt, duration) = if let Some(cached) = cached_subtitle {
         reporter.update("复用已生成字幕").await;
         cached
@@ -201,69 +145,18 @@ async fn run_summary(
             .update_record_summary_stage(&platform, &room_id, &live_id, "extracting_audio")
             .await
             .map_err(String::from)?;
-        reporter.update("提取完整音频中").await;
-
-        let config = state.config.read().await.clone();
-        let workspace = state
+        let platform_type = recorder::platforms::PlatformType::from_str(&platform)?;
+        let (subtitle_text, subtitle_srt, duration) = state
             .recorder_manager
-            .materialize_recording(
-                recorder::platforms::PlatformType::from_str(&platform)?,
+            .ensure_archive_subtitle(
+                platform_type,
                 &room_id,
                 &live_id,
+                Some(&reporter),
+                force,
             )
             .await
             .map_err(|e| e.to_string())?;
-        let vod_playlist = create_vod_playlist(&workspace).await?;
-        // Only native extraction is detached on cancellation: retain its inputs
-        // until the blocking worker exits, then return the lease to this caller.
-        // Never detach the pipeline that can initiate third-party transcription.
-        let (workspace, audio_path) = tokio::spawn(async move {
-            let audio_path = crate::ffmpeg::extract_full_audio(&vod_playlist).await?;
-            Ok::<_, String>((workspace, audio_path))
-        })
-        .await
-        .map_err(|e| format!("音频提取任务失败: {e}"))??;
-
-        state
-            .db
-            .update_record_summary_stage(&platform, &room_id, &live_id, "transcribing")
-            .await
-            .map_err(String::from)?;
-        reporter.update("生成字幕中").await;
-        let generator_type = SubtitleGeneratorType::parse(&config.subtitle_generator_type)?;
-        let generated = crate::ffmpeg::generate_video_subtitle(
-            Some(&reporter),
-            &audio_path,
-            generator_type,
-            &state.resource_dir,
-            &config.whisper_model,
-            &config.whisper_prompt,
-            &config.openai_api_key,
-            &config.openai_api_endpoint,
-            &config.whisper_language,
-            &config.xasr_model_dir,
-            &config.powerlive_hotwords,
-            Some(PowerLiveOptions::for_room(
-                &state.db, &config, &platform, &room_id,
-            )),
-        )
-        .await;
-        drop(workspace);
-        let generated = generated?;
-        if generated.subtitle_content.is_empty() {
-            return Err("未识别出有效语音内容".to_string());
-        }
-        let subtitle_srt = generated
-            .subtitle_content
-            .iter()
-            .map(item_to_srt)
-            .collect::<String>();
-        let subtitle_text = subtitle_for_llm(&generated.subtitle_content);
-        let duration = generated
-            .subtitle_content
-            .last()
-            .map(|item| time_to_seconds(&item.end_time))
-            .unwrap_or_default();
         state
             .db
             .save_record_summary_subtitle(
@@ -279,13 +172,28 @@ async fn run_summary(
         (subtitle_text, subtitle_srt, duration)
     };
 
+    let llm_config = state.config.read().await.llm.clone();
+    if llm_config.model.trim().is_empty()
+        || (llm_config.provider == "openai" && llm_config.api_key.trim().is_empty())
+    {
+        // Subtitles are already persisted. Keep them reusable under a distinct
+        // status so a later Summary run can skip straight to this step, and
+        // finish the task successfully instead of failing for a missing model.
+        reporter.update("字幕已生成，未配置 LLM，跳过总结").await;
+        state
+            .db
+            .mark_record_summary_subtitle_ready(&platform, &room_id, &live_id)
+            .await
+            .map_err(String::from)?;
+        return Ok(());
+    }
+
     state
         .db
         .update_record_summary_stage(&platform, &room_id, &live_id, "summarizing")
         .await
         .map_err(String::from)?;
     reporter.update("使用 LLM 总结直播内容中").await;
-    let llm_config = state.config.read().await.llm.clone();
     let output = summarize_transcript(&llm_config, &subtitle_text, duration).await?;
     let markdown = summary_markdown(&output);
     let highlights_json = serde_json::to_string(&output.highlights).map_err(|e| e.to_string())?;
@@ -347,13 +255,9 @@ pub async fn generate_archive_summary(
             return Err("录播仍在进行中，请在直播结束后生成 Summary".to_string());
         }
     }
-    let llm_config = state.config.read().await.llm.clone();
-    if llm_config.model.trim().is_empty() {
-        return Err("请先配置 Summary 使用的 LLM 模型".to_string());
-    }
-    if llm_config.provider == "openai" && llm_config.api_key.trim().is_empty() {
-        return Err("请先配置 LLM API Key".to_string());
-    }
+    // LLM configuration is intentionally NOT validated here. Subtitle
+    // extraction is independent of it; `run_summary` will still persist
+    // subtitles and finish successfully when no model is configured.
     if let Some(summary) = state
         .db
         .get_record_summary(&platform, &room_id, &live_id)
@@ -415,10 +319,22 @@ pub async fn generate_archive_summary(
                 .await
                 {
                     Ok(()) => {
-                        reporter.finish(true, "总结生成完成").await;
+                        let summary_done = state_clone
+                            .db
+                            .get_record_summary(&task_platform, &task_room_id, &task_live_id)
+                            .await
+                            .ok()
+                            .flatten()
+                            .is_some_and(|row| row.status == "success");
+                        let message = if summary_done {
+                            "总结生成完成"
+                        } else {
+                            "字幕已生成，未配置 LLM，跳过总结"
+                        };
+                        reporter.finish(true, message).await;
                         state_clone
                             .db
-                            .update_task(&task_id, "success", "总结生成完成", None)
+                            .update_task(&task_id, "success", message, None)
                             .await
                             .map_err(String::from)?;
                         Ok(())

@@ -369,7 +369,7 @@ fn default_danmu_ass_options() -> Danmu2AssOptions {
 }
 
 fn default_auto_subtitle() -> bool {
-    false
+    true
 }
 
 fn default_subtitle_generator_type() -> String {
@@ -524,7 +524,7 @@ impl Config {
             live_end_notify: true,
             clip_notify: true,
             post_notify: true,
-            auto_subtitle: false,
+            auto_subtitle: default_auto_subtitle(),
             subtitle_generator_type: default_subtitle_generator_type(),
             whisper_model: default_whisper_model(),
             whisper_prompt: default_whisper_prompt(),

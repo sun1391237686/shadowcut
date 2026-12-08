@@ -168,6 +168,8 @@
         return "正在提取完整音频";
       case "transcribing":
         return "正在生成字幕";
+      case "subtitle_ready":
+        return "字幕已识别，等待总结";
       case "summarizing":
         return "正在总结直播内容";
       default:
@@ -307,9 +309,20 @@
           <div class="flex min-h-[260px] flex-col items-center justify-center gap-4 text-center">
             <Sparkles class="h-10 w-10 text-accent-fg" />
             <div>
-              <p class="text-[13px] font-medium text-fg">尚未生成总结</p>
-              <p class="mt-1 text-[12px] text-fg-muted">将依次提取完整音频、生成字幕并总结直播内容。</p>
+              {#if summary?.status === "subtitle_ready"}
+                <p class="text-[13px] font-medium text-fg">字幕已生成，等待总结</p>
+                <p class="mt-1 text-[12px] text-fg-muted">直播结束后已自动识别字幕。配置 LLM 后即可基于现有字幕生成总结，无需重新识别。</p>
+              {:else}
+                <p class="text-[13px] font-medium text-fg">尚未生成总结</p>
+                <p class="mt-1 text-[12px] text-fg-muted">将依次提取完整音频、生成字幕并总结直播内容。</p>
+              {/if}
             </div>
+            {#if summary?.status === "subtitle_ready" && summary.subtitle_srt}
+              <details class="w-full max-w-2xl overflow-hidden rounded-[10px] border border-line text-left">
+                <summary class="cursor-pointer px-3.5 py-2.5 text-[12px] font-medium text-fg-secondary transition-colors hover:text-fg">查看已生成的字幕</summary>
+                <pre class="max-h-72 overflow-auto whitespace-pre-wrap border-t border-line bg-sunken p-3.5 text-[11px] leading-relaxed text-fg-secondary custom-scrollbar-light">{summary.subtitle_srt}</pre>
+              </details>
+            {/if}
             {#if needsApiKey}
               <div class="max-w-md rounded-[10px] border border-warning/40 bg-warning-soft px-3.5 py-3 text-left text-[12px] text-warning-fg">
                 <p class="font-medium">尚未配置 LLM API Key</p>

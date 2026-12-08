@@ -222,6 +222,90 @@ impl Database {
         Ok(())
     }
 
+    /// Persist subtitles generated ahead of any LLM summary (for example, right
+    /// after a live ends). The row is left in `subtitle_ready`: subtitles are
+    /// reusable, but no summary has been produced yet.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_record_subtitle_only(
+        &self,
+        platform: &str,
+        room_id: &str,
+        live_id: &str,
+        task_id: &str,
+        subtitle_srt: &str,
+        subtitle_text: &str,
+        source_duration: f64,
+    ) -> Result<(), DatabaseError> {
+        let now = Utc::now().to_rfc3339();
+        sqlx::query(
+            r#"INSERT INTO record_summaries (
+                    platform, room_id, live_id, status, stage, prompt_version,
+                    subtitle_srt, subtitle_text, source_duration, task_id,
+                    created_at, updated_at
+                ) VALUES ($1, $2, $3, 'subtitle_ready', 'subtitle_ready', 1, $4, $5, $6, $7, $8, $8)
+                ON CONFLICT(platform, room_id, live_id) DO UPDATE SET
+                    status = 'subtitle_ready', stage = 'subtitle_ready',
+                    subtitle_srt = excluded.subtitle_srt,
+                    subtitle_text = excluded.subtitle_text,
+                    source_duration = excluded.source_duration,
+                    summary_markdown = NULL, highlights_json = NULL,
+                    model_provider = NULL, model_name = NULL,
+                    error_message = NULL, task_id = excluded.task_id,
+                    updated_at = excluded.updated_at
+                WHERE record_summaries.status <> 'success'"#,
+        )
+        .bind(platform)
+        .bind(room_id)
+        .bind(live_id)
+        .bind(subtitle_srt)
+        .bind(subtitle_text)
+        .bind(source_duration)
+        .bind(task_id)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Mark a summary row as subtitle-complete after an LLM-less run. The
+    /// subtitles stay cached and reusable; no summary exists yet.
+    pub async fn mark_record_summary_subtitle_ready(
+        &self,
+        platform: &str,
+        room_id: &str,
+        live_id: &str,
+    ) -> Result<(), DatabaseError> {
+        sqlx::query(
+            "UPDATE record_summaries SET status = 'subtitle_ready', stage = 'subtitle_ready', updated_at = $1 WHERE platform = $2 AND room_id = $3 AND live_id = $4",
+        )
+        .bind(Utc::now().to_rfc3339())
+        .bind(platform)
+        .bind(room_id)
+        .bind(live_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// True when a row already holds reusable subtitles, either from an
+    /// automatic subtitle job or a previous summary run.
+    pub async fn has_record_subtitle(
+        &self,
+        platform: &str,
+        room_id: &str,
+        live_id: &str,
+    ) -> Result<bool, DatabaseError> {
+        Ok(sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM record_summaries WHERE platform = $1 AND room_id = $2 AND live_id = $3 AND subtitle_text IS NOT NULL AND subtitle_srt IS NOT NULL LIMIT 1",
+        )
+        .bind(platform)
+        .bind(room_id)
+        .bind(live_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .is_some())
+    }
+
     pub async fn fail_record_summary(
         &self,
         platform: &str,

@@ -1737,10 +1737,10 @@
                 <div class="flex items-center justify-between gap-6">
                   <div>
                     <h3 class="ui-label">
-                      生成整场录播素材
+                      直播结束后自动处理
                     </h3>
                     <p class="ui-hint mt-0.5">
-                      直播结束后，自动生成整场录播素材
+                      直播结束后自动生成整场录播素材，并在后台提取整场字幕缓存（无需 LLM）。该缓存供总结和智能切片复用，不会写成素材的 .srt；素材字幕由上方「自动生成字幕」控制。
                     </p>
                   </div>
                   <label class="ui-switch">

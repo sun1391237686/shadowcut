@@ -652,10 +652,6 @@ impl RecorderManager {
         if !auto_generate.enabled {
             return;
         }
-        if let Err(error) = auto_generate.render_settings.validate() {
-            log::error!("Invalid automatic material encoding settings: {error}");
-            return;
-        }
 
         let recorder_id = format!("{}:{}", platform.as_str(), room_id);
         log::info!("Start auto generate for {recorder_id}");
@@ -670,6 +666,17 @@ impl RecorderManager {
                 return;
             }
         };
+
+        // Subtitles are scheduled first and never depend on render settings or
+        // LLM configuration. This lets transcription start immediately while
+        // the (independent) whole-clip render is still queued behind it.
+        self.schedule_auto_subtitles(platform, room_id, &parent_id)
+            .await;
+
+        if let Err(error) = auto_generate.render_settings.validate() {
+            log::error!("Invalid automatic material encoding settings: {error}");
+            return;
+        }
 
         // Capture the same immutable inputs for task metadata and its deferred
         // worker. Later settings changes apply only to newly scheduled jobs.
@@ -747,6 +754,126 @@ impl RecorderManager {
             .await;
         if let Err(error) = enqueue_result {
             log::error!("Failed to queue whole clip for {recorder_id}: {error}");
+            let _ = self
+                .db
+                .update_task(&task.id, "failed", &format!("加入队列失败: {error}"), None)
+                .await;
+        }
+    }
+
+    /// Queue a background subtitle-only job for every archive of the ended
+    /// live. It reuses the `auto_generate` gate but skips both render settings
+    /// and LLM configuration, so subtitles are available even when no summary
+    /// model is configured.
+    async fn schedule_auto_subtitles(
+        &self,
+        platform: PlatformType,
+        room_id: &str,
+        parent_id: &str,
+    ) {
+        let archives = match self.db.get_archives_by_parent_id(room_id, parent_id).await {
+            Ok(archives) => archives
+                .into_iter()
+                .filter(|archive| {
+                    archive.platform == platform.as_str() && archive.size > 0
+                })
+                .map(|archive| archive.live_id)
+                .collect::<Vec<_>>(),
+            Err(error) => {
+                log::error!("Failed to list archives for auto subtitles: {error}");
+                return;
+            }
+        };
+        if archives.is_empty() {
+            return;
+        }
+
+        let Ok(task) = self
+            .db
+            .generate_task(
+                "generate_archive_subtitle_auto",
+                "",
+                &serde_json::json!({
+                    "platform": platform.as_str(),
+                    "room_id": room_id,
+                    "parent_id": parent_id,
+                    "live_ids": archives,
+                })
+                .to_string(),
+            )
+            .await
+        else {
+            log::error!("Failed to generate auto subtitle task");
+            return;
+        };
+        let Ok(reporter) = ProgressReporter::new(self.db.clone(), &self.events, &task.id).await
+        else {
+            let _ = self
+                .db
+                .update_task(&task.id, "failed", "Failed to create reporter", None)
+                .await;
+            return;
+        };
+
+        let self_clone = self.clone();
+        let task_id = task.id.clone();
+        let task_platform = platform.as_str().to_string();
+        let task_room_id = room_id.to_string();
+        let task_platform_type = platform;
+        let enqueue_result = self
+            .task_manager
+            .add_task(Task::new(
+                task_id.clone(),
+                TaskPriority::High,
+                async move {
+                    let mut completed = 0usize;
+                    for live_id in &archives {
+                        match self_clone
+                            .ensure_archive_subtitle(
+                                task_platform_type,
+                                &task_room_id,
+                                live_id,
+                                Some(&reporter),
+                                false,
+                            )
+                            .await
+                        {
+                            Ok((text, srt, duration)) => {
+                                if let Err(error) = self_clone
+                                    .db
+                                    .save_record_subtitle_only(
+                                        &task_platform,
+                                        &task_room_id,
+                                        live_id,
+                                        &task_id,
+                                        &srt,
+                                        &text,
+                                        duration,
+                                    )
+                                    .await
+                                {
+                                    log::error!("Failed to save auto subtitle for {live_id}: {error}");
+                                } else {
+                                    completed += 1;
+                                }
+                            }
+                            Err(error) => {
+                                log::error!("Auto subtitle failed for {live_id}: {error}");
+                            }
+                        }
+                    }
+                    let message = format!("自动字幕完成 {}/{}", completed, archives.len());
+                    let _ = reporter.finish(true, &message).await;
+                    let _ = self_clone
+                        .db
+                        .update_task(&task_id, "success", &message, None)
+                        .await;
+                    Ok(())
+                },
+            ))
+            .await;
+        if let Err(error) = enqueue_result {
+            log::error!("Failed to queue auto subtitles: {error}");
             let _ = self
                 .db
                 .update_task(&task.id, "failed", &format!("加入队列失败: {error}"), None)
@@ -1778,6 +1905,168 @@ impl RecorderManager {
         })?;
         String::from_utf8(bytes)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error).into())
+    }
+
+    /// Generate (or reuse) an archive's subtitles and persist them to
+    /// `record_summaries` with status `subtitle_ready`. This stage never
+    /// touches the LLM, so transcription still works when no model is
+    /// configured. Both the live-end automatic job and `run_summary` call
+    /// this, so subtitles are extracted at most once.
+    pub async fn ensure_archive_subtitle(
+        &self,
+        platform: PlatformType,
+        room_id: &str,
+        live_id: &str,
+        reporter: Option<&ProgressReporter>,
+        force: bool,
+    ) -> Result<(String, String, f64), RecorderManagerError> {
+        if !force
+            && self
+                .db
+                .has_record_subtitle(platform.as_str(), room_id, live_id)
+                .await?
+        {
+            if let Some(reporter) = reporter {
+                reporter.update("复用已生成字幕").await;
+            }
+            let row = self
+                .db
+                .get_record_summary(platform.as_str(), room_id, live_id)
+                .await?
+                .ok_or(DatabaseError::NotFound)?;
+            return Ok((
+                row.subtitle_text.unwrap_or_default(),
+                row.subtitle_srt.unwrap_or_default(),
+                row.source_duration.unwrap_or_default(),
+            ));
+        }
+
+        if let Some(reporter) = reporter {
+            reporter.update("提取完整音频中").await;
+        }
+        let workspace = self
+            .recorder_manager_materialize(platform, room_id, live_id)
+            .await?;
+        let vod_playlist = Self::create_vod_playlist(&workspace).await?;
+        let (workspace, audio_path) = tokio::spawn(async move {
+            let audio_path = crate::ffmpeg::extract_full_audio(&vod_playlist).await?;
+            Ok::<_, String>((workspace, audio_path))
+        })
+        .await
+        .map_err(|e| RecorderManagerError::SubtitleGenerationFailed {
+            error: format!("音频提取任务失败: {e}"),
+        })?
+        .map_err(|error| RecorderManagerError::SubtitleGenerationFailed { error })?;
+
+        if let Some(reporter) = reporter {
+            reporter.update("生成字幕中").await;
+        }
+        let config = self.config.read().await.clone();
+        let generator_type = SubtitleGeneratorType::parse(&config.subtitle_generator_type)
+            .map_err(|error| RecorderManagerError::SubtitleGenerationFailed { error })?;
+        let generated = crate::ffmpeg::generate_video_subtitle(
+            Some(reporter),
+            &audio_path,
+            generator_type,
+            &self.resource_dir,
+            &config.whisper_model,
+            &config.whisper_prompt,
+            &config.openai_api_key,
+            &config.openai_api_endpoint,
+            &config.whisper_language,
+            &config.xasr_model_dir,
+            &config.powerlive_hotwords,
+            Some(PowerLiveOptions::for_room(
+                &self.db,
+                &config,
+                platform.as_str(),
+                room_id,
+            )),
+        )
+        .await;
+        drop(workspace);
+        let generated = generated.map_err(|error| {
+            RecorderManagerError::SubtitleGenerationFailed { error }
+        })?;
+        if generated.subtitle_content.is_empty() {
+            return Err(RecorderManagerError::SubtitleGenerationFailed {
+                error: "未识别出有效语音内容".to_string(),
+            });
+        }
+        let subtitle_srt = generated
+            .subtitle_content
+            .iter()
+            .map(item_to_srt)
+            .collect::<String>();
+        let subtitle_text = generated
+            .subtitle_content
+            .iter()
+            .map(|item| {
+                let text = item.text.replace('\n', " ").trim().to_string();
+                format!(
+                    "[{} - {}] {}",
+                    Self::format_srt_time(&item.start_time),
+                    Self::format_srt_time(&item.end_time),
+                    text
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let duration = generated
+            .subtitle_content
+            .last()
+            .map(|item| Self::srt_time_to_seconds(&item.end_time))
+            .unwrap_or_default();
+        Ok((subtitle_text, subtitle_srt, duration))
+    }
+
+    /// Materialize an archive as a local workspace for native media tools.
+    async fn recorder_manager_materialize(
+        &self,
+        platform: PlatformType,
+        room_id: &str,
+        live_id: &str,
+    ) -> Result<LocalAssets, RecorderManagerError> {
+        let storage = self.recording_storage(platform, room_id, live_id).await?;
+        crate::recording_materialization::materialize(&storage, &[]).await
+    }
+
+    /// Rewrite an EVENT-style recording playlist as VOD so ffmpeg stops
+    /// waiting for segments that will never arrive.
+    async fn create_vod_playlist(workspace: &LocalAssets) -> Result<PathBuf, RecorderManagerError> {
+        let bytes = workspace.read("playlist.m3u8").await?;
+        let (_, mut media_playlist) = m3u8_rs::parse_media_playlist(&bytes).map_err(|_| {
+            RecorderManagerError::M3u8ParseFailed {
+                content: String::from_utf8_lossy(&bytes).into_owned(),
+            }
+        })?;
+        if media_playlist.segments.is_empty() {
+            return Err(RecorderManagerError::EmptyPlaylist);
+        }
+        media_playlist.end_list = true;
+        media_playlist.playlist_type = Some(MediaPlaylistType::Vod);
+        let output_key = format!("summary-{}.m3u8", uuid::Uuid::new_v4());
+        let mut output = Vec::new();
+        media_playlist
+            .write_to(&mut output)
+            .map_err(|e| RecorderManagerError::ClipError { err: e.to_string() })?;
+        workspace.write(&output_key, &output).await?;
+        workspace.path(&output_key).map_err(|e| e.into())
+    }
+
+    fn format_srt_time(time: &srtparse::Time) -> String {
+        let total = Self::srt_time_to_seconds(time).max(0.0).round() as u64;
+        format!(
+            "{:02}:{:02}:{:02}",
+            total / 3600,
+            (total % 3600) / 60,
+            total % 60
+        )
+    }
+
+    fn srt_time_to_seconds(time: &srtparse::Time) -> f64 {
+        (time.hours * 3600 + time.minutes * 60 + time.seconds) as f64
+            + time.milliseconds as f64 / 1000.0
     }
 
     pub async fn generate_archive_subtitle(
