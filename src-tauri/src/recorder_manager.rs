@@ -774,9 +774,7 @@ impl RecorderManager {
         let archives = match self.db.get_archives_by_parent_id(room_id, parent_id).await {
             Ok(archives) => archives
                 .into_iter()
-                .filter(|archive| {
-                    archive.platform == platform.as_str() && archive.size > 0
-                })
+                .filter(|archive| archive.platform == platform.as_str() && archive.size > 0)
                 .map(|archive| archive.live_id)
                 .collect::<Vec<_>>(),
             Err(error) => {
@@ -822,55 +820,51 @@ impl RecorderManager {
         let task_platform_type = platform;
         let enqueue_result = self
             .task_manager
-            .add_task(Task::new(
-                task_id.clone(),
-                TaskPriority::High,
-                async move {
-                    let mut completed = 0usize;
-                    for live_id in &archives {
-                        match self_clone
-                            .ensure_archive_subtitle(
-                                task_platform_type,
-                                &task_room_id,
-                                live_id,
-                                Some(&reporter),
-                                false,
-                            )
-                            .await
-                        {
-                            Ok((text, srt, duration)) => {
-                                if let Err(error) = self_clone
-                                    .db
-                                    .save_record_subtitle_only(
-                                        &task_platform,
-                                        &task_room_id,
-                                        live_id,
-                                        &task_id,
-                                        &srt,
-                                        &text,
-                                        duration,
-                                    )
-                                    .await
-                                {
-                                    log::error!("Failed to save auto subtitle for {live_id}: {error}");
-                                } else {
-                                    completed += 1;
-                                }
-                            }
-                            Err(error) => {
-                                log::error!("Auto subtitle failed for {live_id}: {error}");
+            .add_task(Task::new(task_id.clone(), TaskPriority::High, async move {
+                let mut completed = 0usize;
+                for live_id in &archives {
+                    match self_clone
+                        .ensure_archive_subtitle(
+                            task_platform_type,
+                            &task_room_id,
+                            live_id,
+                            Some(&reporter),
+                            false,
+                        )
+                        .await
+                    {
+                        Ok((text, srt, duration)) => {
+                            if let Err(error) = self_clone
+                                .db
+                                .save_record_subtitle_only(
+                                    &task_platform,
+                                    &task_room_id,
+                                    live_id,
+                                    &task_id,
+                                    &srt,
+                                    &text,
+                                    duration,
+                                )
+                                .await
+                            {
+                                log::error!("Failed to save auto subtitle for {live_id}: {error}");
+                            } else {
+                                completed += 1;
                             }
                         }
+                        Err(error) => {
+                            log::error!("Auto subtitle failed for {live_id}: {error}");
+                        }
                     }
-                    let message = format!("自动字幕完成 {}/{}", completed, archives.len());
-                    let _ = reporter.finish(true, &message).await;
-                    let _ = self_clone
-                        .db
-                        .update_task(&task_id, "success", &message, None)
-                        .await;
-                    Ok(())
-                },
-            ))
+                }
+                let message = format!("自动字幕完成 {}/{}", completed, archives.len());
+                let _ = reporter.finish(true, &message).await;
+                let _ = self_clone
+                    .db
+                    .update_task(&task_id, "success", &message, None)
+                    .await;
+                Ok(())
+            }))
             .await;
         if let Err(error) = enqueue_result {
             log::error!("Failed to queue auto subtitles: {error}");
@@ -1965,7 +1959,7 @@ impl RecorderManager {
         let generator_type = SubtitleGeneratorType::parse(&config.subtitle_generator_type)
             .map_err(|error| RecorderManagerError::SubtitleGenerationFailed { error })?;
         let generated = crate::ffmpeg::generate_video_subtitle(
-            Some(reporter),
+            reporter,
             &audio_path,
             generator_type,
             &self.resource_dir,
@@ -1985,9 +1979,8 @@ impl RecorderManager {
         )
         .await;
         drop(workspace);
-        let generated = generated.map_err(|error| {
-            RecorderManagerError::SubtitleGenerationFailed { error }
-        })?;
+        let generated =
+            generated.map_err(|error| RecorderManagerError::SubtitleGenerationFailed { error })?;
         if generated.subtitle_content.is_empty() {
             return Err(RecorderManagerError::SubtitleGenerationFailed {
                 error: "未识别出有效语音内容".to_string(),

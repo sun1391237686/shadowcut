@@ -757,10 +757,7 @@ pub(crate) fn material_hook(state: &State) -> crate::recorder_manager::MaterialH
 /// Returns `None` when the recording has no reusable subtitle, or the material
 /// has no usable timing (imports, older rows), so the caller can fall back to
 /// a fresh recognition pass.
-pub(crate) async fn subtitle_from_archive_cache(
-    state: &State,
-    video_id: i64,
-) -> Option<String> {
+pub(crate) async fn subtitle_from_archive_cache(state: &State, video_id: i64) -> Option<String> {
     let video = state.db.get_video(video_id).await.ok()?;
     if video.live_id.is_empty() || video.source.is_empty() {
         return None;
@@ -902,11 +899,7 @@ pub async fn batch_generate_video_subtitles(
     };
     for (index, video) in videos.iter().enumerate() {
         reporter
-            .update(&format!(
-                "补字幕 ({}/{})",
-                index + 1,
-                videos.len()
-            ))
+            .update(&format!("补字幕 ({}/{})", index + 1, videos.len()))
             .await;
         let srt_path = Path::new(&output).join(&video.file).with_extension("srt");
         if std::fs::metadata(&srt_path).is_ok_and(|meta| meta.len() > 0) {

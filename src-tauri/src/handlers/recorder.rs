@@ -107,18 +107,17 @@ pub async fn add_recorder(
             // Profile inputs (主页 URL or bare sec_uid) must be resolved to
             // the anchor's unique_id first: the room API polls by web_rid,
             // and a sec_uid is not a valid web_rid.
-            let sec_uid = if let Some(profile_sec_uid) =
-                douyin::api::extract_profile_sec_uid(&room_id)
-            {
-                room_id = douyin::api::resolve_profile_unique_id(&client, &profile_sec_uid)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                profile_sec_uid
-            } else {
-                douyin::api::get_room_owner_sec_uid(&client, &room_id)
-                    .await
-                    .map_err(|e| e.to_string())?
-            };
+            let sec_uid =
+                if let Some(profile_sec_uid) = douyin::api::extract_profile_sec_uid(&room_id) {
+                    room_id = douyin::api::resolve_profile_unique_id(&client, &profile_sec_uid)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    profile_sec_uid
+                } else {
+                    douyin::api::get_room_owner_sec_uid(&client, &room_id)
+                        .await
+                        .map_err(|e| e.to_string())?
+                };
             extra = sec_uid;
 
             if let Ok(account) = state.db.get_account_by_platform("douyin").await {

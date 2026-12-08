@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::database::summary::{RecordSummaryRow, RecordSummaryStatusRow};
 use crate::database::task::TaskRow;
 use crate::handlers::utils::parse_json_response;
-use crate::progress::progress_reporter::ProgressReporter;
+use crate::progress::progress_reporter::{ProgressReporter, ProgressReporterTrait};
 use crate::state::State;
 use crate::state_type;
 use crate::task::{Task, TaskPriority};
@@ -148,13 +148,7 @@ async fn run_summary(
         let platform_type = recorder::platforms::PlatformType::from_str(&platform)?;
         let (subtitle_text, subtitle_srt, duration) = state
             .recorder_manager
-            .ensure_archive_subtitle(
-                platform_type,
-                &room_id,
-                &live_id,
-                Some(&reporter),
-                force,
-            )
+            .ensure_archive_subtitle(platform_type, &room_id, &live_id, Some(&reporter), force)
             .await
             .map_err(|e| e.to_string())?;
         state
