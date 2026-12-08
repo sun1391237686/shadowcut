@@ -1,6 +1,6 @@
 use crate::database::task::TaskRow;
 use crate::database::upload::UploadRow;
-use crate::database::video::VideoRow;
+use crate::database::video::{MaterialSource, VideoRow};
 use crate::ffmpeg;
 use crate::handlers::utils::{decode_data_url, get_disk_info_inner};
 use crate::progress::progress_reporter::{ProgressReporter, ProgressReporterTrait};
@@ -747,10 +747,110 @@ pub(crate) fn material_hook(state: &State) -> crate::recorder_manager::MaterialH
     })
 }
 
+/// Build a material's SRT from the whole-recording subtitle cache.
+///
+/// A material cut from a recording carries `ClipTiming` entries that map
+/// recording time onto the material's playback clock. Clips made after a live
+/// ends already have a cached full-recording subtitle, so slicing that cache
+/// is enough and avoids re-running ASR for every material.
+///
+/// Returns `None` when the recording has no reusable subtitle, or the material
+/// has no usable timing (imports, older rows), so the caller can fall back to
+/// a fresh recognition pass.
+pub(crate) async fn subtitle_from_archive_cache(
+    state: &State,
+    video_id: i64,
+) -> Option<String> {
+    let video = state.db.get_video(video_id).await.ok()?;
+    if video.live_id.is_empty() || video.source.is_empty() {
+        return None;
+    }
+    let source: MaterialSource = serde_json::from_str(&video.source).ok()?;
+    if source.timing.is_empty() {
+        return None;
+    }
+    let summary = state
+        .db
+        .get_record_summary(&video.platform, &video.room_id, &video.live_id)
+        .await
+        .ok()??;
+    let cached = summary.subtitle_srt.as_deref()?;
+    if cached.trim().is_empty() {
+        return None;
+    }
+    let items = srtparse::from_str(cached).ok()?;
+
+    let time_ms = |time: &srtparse::Time| -> i64 {
+        (time.hours as i64 * 3_600_000)
+            + (time.minutes as i64 * 60_000)
+            + (time.seconds as i64 * 1_000)
+            + time.milliseconds as i64
+    };
+    let make_time = |mut ms: i64| -> srtparse::Time {
+        ms = ms.max(0);
+        srtparse::Time {
+            hours: (ms / 3_600_000) as u64,
+            minutes: ((ms % 3_600_000) / 60_000) as u64,
+            seconds: ((ms % 60_000) / 1_000) as u64,
+            milliseconds: (ms % 1_000) as u64,
+        }
+    };
+
+    // Each cue may straddle a concat boundary. Clip it to every timing span
+    // it overlaps, mapping each piece onto the material clock separately.
+    let mut mapped: Vec<(i64, i64, String)> = Vec::new();
+    for item in &items {
+        let start = time_ms(&item.start_time);
+        let end = time_ms(&item.end_time);
+        if end <= start {
+            continue;
+        }
+        for timing in &source.timing {
+            let src_start = (timing.source.start * 1000.0).round() as i64;
+            let src_end = (timing.source.end * 1000.0).round() as i64;
+            let from = start.max(src_start);
+            let to = end.min(src_end);
+            if to <= from {
+                continue;
+            }
+            let offset = (timing.offset * 1000.0).round() as i64;
+            mapped.push((
+                from - src_start + offset,
+                to - src_start + offset,
+                item.text.clone(),
+            ));
+        }
+    }
+    if mapped.is_empty() {
+        return None;
+    }
+    mapped.sort_by_key(|entry| entry.0);
+
+    let mut srt = String::new();
+    for (index, (start, end, text)) in mapped.into_iter().enumerate() {
+        srt.push_str(&item_to_srt(&srtparse::Item {
+            pos: index + 1,
+            start_time: make_time(start),
+            end_time: make_time(end.max(start + 1)),
+            text,
+        }));
+    }
+    Some(srt)
+}
+
 /// Generate and save subtitles for a material when automatic subtitles are on.
 pub(crate) async fn auto_subtitle_material(state: &State, task_id: &str, video_id: i64) -> bool {
     if !state.config.read().await.auto_subtitle {
         return false;
+    }
+    // Prefer the cached whole-recording subtitle: slicing it is instant and
+    // saves a full ASR pass per material. Fall back to live recognition when
+    // no recording subtitle is available.
+    if let Some(srt) = subtitle_from_archive_cache(state, video_id).await {
+        match update_video_subtitle_inner(state, video_id, srt).await {
+            Ok(_) => return true,
+            Err(error) => log::warn!("Failed to save cached material subtitle: {error}"),
+        }
     }
     let subtitle_event_id = format!("{task_id}_subtitle_{video_id}");
     match generate_video_subtitle_inner(
@@ -767,6 +867,94 @@ pub(crate) async fn auto_subtitle_material(state: &State, task_id: &str, video_i
             false
         }
     }
+}
+
+/// Result of a batch subtitle backfill over existing materials.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BatchSubtitleResult {
+    pub total: i32,
+    pub cached: i32,
+    pub generated: i32,
+    pub skipped: i32,
+    pub failed: i32,
+}
+
+/// Fill in SRT subtitles for every material that does not have one yet.
+///
+/// Materials cut from a recording use the cached whole-recording subtitle when
+/// available; the rest go through the normal ASR pipeline. Materials that
+/// already have a non-empty `.srt` are left untouched.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn batch_generate_video_subtitles(
+    state: state_type!(),
+    event_id: String,
+) -> Result<BatchSubtitleResult, String> {
+    let reporter = ProgressReporter::new(state.db.clone(), &state.events, &event_id).await?;
+    let videos = state.db.get_all_videos().await.map_err(|e| e.to_string())?;
+    let output = state.config.read().await.output.clone();
+
+    let mut result = BatchSubtitleResult {
+        total: videos.len() as i32,
+        cached: 0,
+        generated: 0,
+        skipped: 0,
+        failed: 0,
+    };
+    for (index, video) in videos.iter().enumerate() {
+        reporter
+            .update(&format!(
+                "补字幕 ({}/{})",
+                index + 1,
+                videos.len()
+            ))
+            .await;
+        let srt_path = Path::new(&output).join(&video.file).with_extension("srt");
+        if std::fs::metadata(&srt_path).is_ok_and(|meta| meta.len() > 0) {
+            result.skipped += 1;
+            continue;
+        }
+
+        let cached = if state.config.read().await.auto_subtitle {
+            subtitle_from_archive_cache(&state, video.id).await
+        } else {
+            None
+        };
+        if let Some(srt) = cached {
+            match update_video_subtitle_inner(&state, video.id, srt).await {
+                Ok(_) => {
+                    result.cached += 1;
+                    continue;
+                }
+                Err(error) => log::warn!("Save cached subtitle for {}: {error}", video.file),
+            }
+        }
+
+        let subtitle_event_id = format!("{event_id}_subtitle_{}", video.id);
+        match generate_video_subtitle_inner(
+            &state,
+            subtitle_event_id,
+            video.id,
+            PowerLiveOverrides::default(),
+        )
+        .await
+        {
+            Ok(_) => result.generated += 1,
+            Err(error) => {
+                log::error!("Batch subtitle failed for {}: {error}", video.file);
+                result.failed += 1;
+            }
+        }
+    }
+    reporter
+        .finish(
+            result.failed == 0,
+            &format!(
+                "补字幕完成：缓存 {}，新识别 {}，已有 {}，失败 {}",
+                result.cached, result.generated, result.skipped, result.failed
+            ),
+        )
+        .await;
+    Ok(result)
 }
 
 #[cfg_attr(feature = "gui", tauri::command)]
