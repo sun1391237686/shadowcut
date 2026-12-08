@@ -84,8 +84,11 @@ export function taskTypeName(taskType: string) {
       return "切片投稿";
     case "generate_video_subtitle":
       return "生成字幕";
+    case "batch_generate_video_subtitles":
+      return "批量补字幕";
     case "generate_archive_subtitle":
-      return "生成录播字幕";
+    case "generate_archive_subtitle_auto":
+      return "自动提取录播字幕";
     case "encode_video_subtitle":
       return "压制字幕";
     case "generate_whole_clip":
@@ -148,6 +151,7 @@ const CANCELLABLE_TASK_TYPES = new Set([
   "encode_video_subtitle",
   "generate_whole_clip",
   "generate_archive_summary",
+  "generate_archive_subtitle_auto",
 ]);
 
 export function isCancellableTask(taskType: string) {

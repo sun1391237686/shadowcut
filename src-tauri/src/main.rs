@@ -1329,6 +1329,7 @@ fn setup_invoke_handlers(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         crate::handlers::video::get_video_typelist,
         crate::handlers::video::update_video_cover,
         crate::handlers::video::generate_video_subtitle,
+        crate::handlers::video::batch_generate_video_subtitles,
         crate::handlers::video::get_video_subtitle,
         crate::handlers::video::update_video_note,
         crate::handlers::video::encode_video_subtitle,

@@ -259,6 +259,7 @@
       case "encode_video_subtitle":
         return "bg-warning";
       case "generate_archive_summary":
+      case "generate_archive_subtitle_auto":
         return "bg-violet-500";
       default:
         return "bg-fg-faint";

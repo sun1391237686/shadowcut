@@ -4,7 +4,8 @@
   import { liveRoomUrl, platformLabel } from "../lib/platform";
   import { createStateRefresh, watchStateChanges } from "../lib/state-refresh";
   import { invoke, TAURI_ENV, get_static_url } from "../lib/invoker";
-  import type { VideoItem } from "../lib/interface";
+  import { generateEventId, type VideoItem } from "../lib/interface";
+  import { announceTask, openTaskCenter, settleTask } from "../lib/stores/tasks";
   import ImportVideoDialog from "../lib/components/ImportVideoDialog.svelte";
   import PageTitlebar from "../lib/components/PageTitlebar.svelte";
   import BatchActionLayout from "../lib/components/BatchActionLayout.svelte";
@@ -30,6 +31,7 @@
     Edit,
     Clapperboard,
     FolderOpen,
+    Captions,
   } from "lucide-svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { registerCommands } from "../lib/stores/commands";
@@ -176,6 +178,34 @@
    * 2. 检查是否有正在进行的转换任务
    * 3. 加载并显示所有视频
    */
+  let backfillingSubtitles = $state(false);
+
+  async function backfillSubtitles() {
+    if (backfillingSubtitles) return;
+    backfillingSubtitles = true;
+    const eventId = generateEventId();
+    announceTask({ id: eventId, task_type: "batch_generate_video_subtitles", metadata: "{}" });
+    openTaskCenter(eventId);
+    try {
+      const result = await invoke<{
+        total: number;
+        cached: number;
+        generated: number;
+        skipped: number;
+        failed: number;
+      }>("batch_generate_video_subtitles", { eventId });
+      await loadVideos();
+      alert(
+        `字幕补齐完成：共 ${result.total} 个素材，缓存复用 ${result.cached}，新识别 ${result.generated}，已有 ${result.skipped}，失败 ${result.failed}`,
+      );
+    } catch (error) {
+      alert("批量补字幕失败：" + String(error));
+    } finally {
+      settleTask(eventId);
+      backfillingSubtitles = false;
+    }
+  }
+
   async function loadVideos() {
     loading = true;
     try {
@@ -494,6 +524,15 @@
       打开素材目录
     </button>
   {/if}
+  <button
+    class="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-line px-2.5 text-[12px] font-medium text-fg-secondary transition-colors hover:bg-control-hover disabled:opacity-60"
+    onclick={backfillSubtitles}
+    disabled={backfillingSubtitles}
+    title="为还没有 srt 的素材补字幕，优先复用整场录播字幕缓存"
+  >
+    <Captions class="h-3.5 w-3.5" />
+    批量补字幕
+  </button>
   <button
     class="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-[7px] bg-success px-2.5 text-[12px] font-medium text-white transition-colors hover:bg-success/90"
     onclick={() => (showImportDialog = true)}

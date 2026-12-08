@@ -417,10 +417,99 @@ pub async fn get_room_owner_sec_uid(
     Ok(sec_uid)
 }
 
+/// Extract the anchor's sec_uid from a Douyin user profile URL or a bare
+/// sec_uid. Returns `None` when the input looks like a live room id instead,
+/// so callers can keep their existing room-id handling.
+///
+/// sec_uids are always issued with the `MS4wLjAB` prefix; numeric web_rids
+/// and 抖音号 (unique_id) never start with it, which makes it a reliable
+/// discriminator between "profile input" and "room input".
+pub fn extract_profile_sec_uid(input: &str) -> Option<String> {
+    let input = input.trim();
+    // Full profile URL, e.g. https://www.douyin.com/user/MS4wLjABAAAA...
+    let candidate = match input.split_once("/user/") {
+        Some((_head, tail)) => tail,
+        None => input,
+    };
+    // Drop query fragments the share dialog appends to either form.
+    let candidate = candidate.split(['?', '&']).next().unwrap_or(candidate);
+    candidate
+        .starts_with("MS4wLjAB")
+        .then_some(candidate.to_string())
+}
+
+/// Resolve the anchor's sec_uid to its unique_id (抖音号), which the webcast
+/// room API accepts as a `web_rid` for both live and offline polling. This
+/// mirrors StreamGet's share-page lookup and needs no request signature.
+pub async fn resolve_profile_unique_id(
+    client: &Client,
+    sec_uid: &str,
+) -> Result<String, RecorderError> {
+    let url = format!("https://www.iesdouyin.com/share/user/{sec_uid}");
+    let mut headers = generate_user_agent_header();
+    headers.insert(
+        "cookie",
+        reqwest::header::HeaderValue::from_static(
+            "ttwid=1%7C4ejCkU2bKY76IySQENJwvGhg1IQZrgGEupSyTKKfuyk%7C1740470403%7Cbc9ad2ee341f1a162f9e27f4641778030d1ae91e31f9df6553a8f2efa3bdb7b4; __ac_nonce=0683e59f3009cc48fbab0; __ac_signature=_02B4Z6wo00f01mG6waQAAIDB9JUCzFb6.TZhmsUAAPBf34; __ac_referer=__ac_blank",
+        ),
+    );
+    let resp = client.get(url).headers(headers).send().await?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() {
+        return Err(RecorderError::ApiError {
+            error: format!("Failed to resolve Douyin profile: {status}"),
+        });
+    }
+    // The share page embeds the anchor id either raw or JSON-escaped; try
+    // both shapes and keep the last occurrence, like StreamGet does.
+    let patterns = [
+        r#"unique_id":"(.*?)","verification_type"#,
+        r#"\\"unique_id\\":\\"(.*?)\\",\\"verification_type"#,
+    ];
+    for pattern in patterns {
+        let re = Regex::new(pattern).expect("unique_id regex is a valid literal");
+        if let Some(captures) = re.captures_iter(&text).last() {
+            if let Some(found) = captures.get(1) {
+                return Ok(found.as_str().to_string());
+            }
+        }
+    }
+    Err(RecorderError::ApiError {
+        error: "无法从抖音主页解析出抖音号，请粘贴直播间地址（https://live.douyin.com/...）"
+            .to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::platforms::douyin::response;
+
+    #[test]
+    fn profile_sec_uid_extracts_from_profile_url() {
+        let url = "https://www.douyin.com/user/MS4wLjABAAAA3kr2yA4aRD-sjf9cx8xkOH8Di3RjktpKcAvqIetpsF0?previous_page=app";
+        assert_eq!(
+            extract_profile_sec_uid(url).as_deref(),
+            Some("MS4wLjABAAAA3kr2yA4aRD-sjf9cx8xkOH8Di3RjktpKcAvqIetpsF0")
+        );
+    }
+
+    #[test]
+    fn profile_sec_uid_accepts_bare_sec_uid_with_query() {
+        let input = "MS4wLjABAAAA3kr2yA4aRD&extra=1";
+        assert_eq!(
+            extract_profile_sec_uid(input).as_deref(),
+            Some("MS4wLjABAAAA3kr2yA4aRD")
+        );
+    }
+
+    #[test]
+    fn profile_sec_uid_rejects_room_ids_and_vanity_names() {
+        assert_eq!(extract_profile_sec_uid("745964462470"), None);
+        assert_eq!(extract_profile_sec_uid("yall1102"), None);
+        assert_eq!(extract_profile_sec_uid(""), None);
+    }
 
     fn web_room_response_with_room(room: Option<response::Daum>) -> DouyinRoomInfoResponse {
         DouyinRoomInfoResponse {

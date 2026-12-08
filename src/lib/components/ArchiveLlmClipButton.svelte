@@ -73,6 +73,8 @@
         return "正在提取完整音频…";
       case "transcribing":
         return "正在生成字幕…";
+      case "subtitle_ready":
+        return "字幕已识别，正在总结…";
       case "summarizing":
         return "正在总结直播内容…";
       default:
