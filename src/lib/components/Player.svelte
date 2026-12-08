@@ -40,6 +40,7 @@
   } from "../live-preview-perf";
   const DANMU_STATISTIC_GAP = 5;
   let destroyed = false;
+  let masterBlobUrl: string | null = null;
   let initialized = false;
   let shaka_ui: any;
   const intervals: ReturnType<typeof setInterval>[] = [];
@@ -70,6 +71,10 @@
   onDestroy(() => {
     danmuStyle.stop();
     destroyed = true;
+    if (masterBlobUrl) {
+      URL.revokeObjectURL(masterBlobUrl);
+      masterBlobUrl = null;
+    }
     danmuSubscription.abort();
     intervals.forEach(clearInterval);
     stopDanmu?.();
@@ -609,6 +614,7 @@ ${mediaPlaylistUrl}`;
             type: "application/vnd.apple.mpegurl",
           });
           master_url = URL.createObjectURL(blob);
+          masterBlobUrl = master_url;
           await player.load(master_url);
         } else {
           await player.load(direct_url);
