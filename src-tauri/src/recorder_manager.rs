@@ -648,13 +648,16 @@ impl RecorderManager {
         room_id: &str,
         recorder: &RecorderInfo,
     ) {
-        let auto_generate = self.config.read().await.auto_generate.clone();
-        if !auto_generate.enabled {
+        let (auto_generate, auto_subtitle) = {
+            let config = self.config.read().await;
+            (config.auto_generate.clone(), config.auto_subtitle)
+        };
+        if !auto_generate.enabled && !auto_subtitle {
             return;
         }
 
         let recorder_id = format!("{}:{}", platform.as_str(), room_id);
-        log::info!("Start auto generate for {recorder_id}");
+        log::info!("Start auto post-processing for {recorder_id}");
         let parent_id = match live_end_parent_id(&self.db, platform, room_id, recorder).await {
             Ok(Some(parent_id)) => parent_id,
             Ok(None) => {
@@ -667,11 +670,17 @@ impl RecorderManager {
             }
         };
 
-        // Subtitles are scheduled first and never depend on render settings or
-        // LLM configuration. This lets transcription start immediately while
-        // the (independent) whole-clip render is still queued behind it.
-        self.schedule_auto_subtitles(platform, room_id, &parent_id)
-            .await;
+        // Subtitles are governed by the "自动生成字幕" switch alone. They never
+        // depend on the whole-clip setting, render settings or LLM configuration,
+        // so transcription starts at live end even when auto_generate is off.
+        if auto_subtitle {
+            self.schedule_auto_subtitles(platform, room_id, &parent_id)
+                .await;
+        }
+
+        if !auto_generate.enabled {
+            return;
+        }
 
         if let Err(error) = auto_generate.render_settings.validate() {
             log::error!("Invalid automatic material encoding settings: {error}");
@@ -762,9 +771,9 @@ impl RecorderManager {
     }
 
     /// Queue a background subtitle-only job for every archive of the ended
-    /// live. It reuses the `auto_generate` gate but skips both render settings
-    /// and LLM configuration, so subtitles are available even when no summary
-    /// model is configured.
+    /// live. It is gated by the `auto_subtitle` setting alone and skips both
+    /// render settings and LLM configuration, so subtitles are available even
+    /// when no whole-clip material is generated and no summary model exists.
     async fn schedule_auto_subtitles(
         &self,
         platform: PlatformType,
@@ -2781,9 +2790,13 @@ mod live_end_tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(database().await);
         add_archive(&db, PlatformType::BiliBili, "session", "archive").await;
-        let config = Arc::new(RwLock::new(
-            Config::load(&dir.path().join("config.toml"), dir.path(), dir.path()).unwrap(),
-        ));
+        let config = Arc::new(RwLock::new({
+            let mut loaded =
+                Config::load(&dir.path().join("config.toml"), dir.path(), dir.path()).unwrap();
+            // This test is about whole-clip settings; subtitles are covered separately.
+            loaded.auto_subtitle = false;
+            loaded
+        }));
         let mut tasks = TaskManager::with_config(TaskManagerConfig {
             check_interval_ms: 5,
             ..TaskManagerConfig::default()
@@ -2895,6 +2908,56 @@ mod live_end_tests {
             finished.message
         );
         assert_eq!(finished.metadata, queued.metadata);
+    }
+
+    #[cfg(feature = "headless")]
+    #[tokio::test]
+    async fn auto_subtitle_at_live_end_does_not_require_auto_generate() {
+        use crate::task::TaskManagerConfig;
+        use crate::webhook::poster::WebhookConfig;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(database().await);
+        add_archive(&db, PlatformType::BiliBili, "session", "archive").await;
+        let config = Arc::new(RwLock::new({
+            let mut loaded =
+                Config::load(&dir.path().join("config.toml"), dir.path(), dir.path()).unwrap();
+            loaded.auto_generate.enabled = false;
+            loaded.auto_subtitle = true;
+            loaded
+        }));
+        let mut tasks = TaskManager::with_config(TaskManagerConfig {
+            check_interval_ms: 5,
+            ..TaskManagerConfig::default()
+        });
+        tasks.start();
+        let tasks = Arc::new(tasks);
+        let manager = RecorderManager::new(
+            EventBus::new(),
+            db.clone(),
+            config.clone(),
+            tasks.clone(),
+            dir.path().into(),
+            WebhookPoster::new(WebhookConfig::default()).unwrap(),
+        );
+        let ended = ended_recorder("session", "archive");
+        manager
+            .handle_live_end(PlatformType::BiliBili, "10220184", &ended)
+            .await;
+        let queued = db
+            .get_tasks()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|t| t.task_type == "generate_archive_subtitle_auto")
+            .expect("auto_subtitle must schedule subtitles without whole-clip generation");
+        assert!(db
+            .get_tasks()
+            .await
+            .unwrap()
+            .iter()
+            .all(|t| t.task_type != "generate_whole_clip"));
+        assert!(queued.metadata.contains("archive"));
     }
 
     #[tokio::test]
